@@ -386,3 +386,109 @@ def test_successful_add_clears_search_and_hides_the_row_but_keeps_the_name():
     assert result["nameValue"] == "Tokyo Tower"  # the name field survives
     # The add row is revealed by the pin and hidden again by the add.
     assert result["formClasses"] == ["-hidden", "+hidden"]
+
+
+# --- device marker, trail and external links ---------------------------
+
+
+# pywebview has no back button, so an in-app navigation would lose the
+# UI for good. Clicks on http(s) anchors must go to the backend instead
+# (which opens the system browser); other clicks pass through untouched.
+
+def test_external_link_clicks_open_in_the_system_browser():
+    statements = (
+        js_page()
+        + "const opened = [];\n"
+        + "let prevented = 0;\n"
+        + "window.pywebview = {api: {open_external: function (url) {\n"
+        + "  opened.push(url);\n"
+        + "  return Promise.resolve({ok: true});\n"
+        + "}}};\n"
+        + "function anchorWith(href) {\n"
+        + "  return {closest: function (selector) {\n"
+        + "      return selector === 'a' ? this : null;\n"
+        + "    },\n"
+        + "    getAttribute: function () { return href; }};\n"
+        + "}\n"
+        + "function clickOn(target) {\n"
+        + "  return {target: target,\n"
+        + "    preventDefault: function () { prevented++; }};\n"
+        + "}\n"
+        + "onExternalLinkClick(clickOn(anchorWith(\n"
+        + "  'https://www.openstreetmap.org/copyright')));\n"
+        + "onExternalLinkClick(clickOn(anchorWith('file:///etc/passwd')));\n"
+        + "onExternalLinkClick(clickOn(\n"
+        + "  {closest: function () { return null; }}));\n"
+        + "setTimeout(function () {\n"
+        + "  console.log(JSON.stringify({opened: opened, prevented: prevented}));\n"
+        + "}, 0);"
+    )
+    result = run_app_js(statements)
+    # Only the http link is opened, and only it is prevented.
+    assert result["opened"] == ["https://www.openstreetmap.org/copyright"]
+    assert result["prevented"] == 1
+
+
+# While a run is active the status poll drives the map: the device
+# marker moves to the run's current position and the trail grows by
+# that point. The marker objects are stubbed; the assertions are on
+# the recorded calls.
+
+def test_poll_moves_the_device_marker_and_extends_the_trail():
+    statements = (
+        js_page("'city-run-status': el()")
+        + "const markers = [];\n"
+        + "L.marker = function (latlng) {\n"
+        + "  const marker = {latlng: latlng, moves: [],\n"
+        + "    setLatLng: function (ll) { marker.moves.push(ll); },\n"
+        + "    getElement: function () { return null; },\n"
+        + "    bindPopup: function () { return marker; },\n"
+        + "    addTo: function () { return marker; }};\n"
+        + "  markers.push(marker);\n"
+        + "  return marker;\n"
+        + "};\n"
+        + "L.divIcon = function () { return {}; };\n"
+        + "const trails = [];\n"
+        + "L.polyline = function (points) {\n"
+        + "  const trail = {points: points.slice(), updates: [],\n"
+        + "    setLatLngs: function (pts) { trail.updates.push(pts.slice()); },\n"
+        + "    addTo: function () { return trail; }};\n"
+        + "  trails.push(trail);\n"
+        + "  return trail;\n"
+        + "};\n"
+        + "state.cityRunRunning = true;\n"
+        + "window.pywebview = {api: {city_run_status: function () {\n"
+        + "  return Promise.resolve({ok: true, data: {\n"
+        + "    running: true,\n"
+        + "    start: {lat: 35.0, lon: 139.0},\n"
+        + "    current: {lat: 35.001, lon: 139.001},\n"
+        + "    distance_m: 132, elapsed_s: 12, speed_kmh: 10,\n"
+        + "    following_roads: true, error: null}});\n"
+        + "}}};\n"
+        + "pollCityRunStatus();\n"
+        + "pollCityRunStatus();\n"
+        + "setTimeout(function () {\n"
+        + "  console.log(JSON.stringify({\n"
+        + "    devicePosition: state.devicePosition,\n"
+        + "    markerCount: markers.length,\n"
+        + "    markerAt: markers.length ? markers[0].latlng : null,\n"
+        + "    moves: markers.length ? markers[0].moves : [],\n"
+        + "    trailCount: trails.length,\n"
+        + "    trailStart: trails.length ? trails[0].points : [],\n"
+        + "    trailUpdates: trails.length ? trails[0].updates : [],\n"
+        + "    statusLine: byId('city-run-status').textContent}));\n"
+        + "}, 0);"
+    )
+    result = run_app_js(statements)
+    assert result["devicePosition"] == {"latitude": 35.001, "longitude": 139.001}
+    # One device marker, created at the current position, then moved in
+    # place by the second poll (never recreated).
+    assert result["markerCount"] == 1
+    assert result["markerAt"] == [35.001, 139.001]
+    assert result["moves"] == [[35.001, 139.001]]
+    # One trail polyline: created with the first point, then extended.
+    assert result["trailCount"] == 1
+    assert result["trailStart"] == [[35.001, 139.001]]
+    assert result["trailUpdates"] == [[[35.001, 139.001], [35.001, 139.001]]]
+    # The status line names the movement mode.
+    assert "following roads" in result["statusLine"]
