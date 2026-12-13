@@ -12,14 +12,7 @@ import urllib.request
 
 from . import devicectl, timezones
 from .cityrun import SPEED_MAX_KMH, SPEED_MIN_KMH, CityRun
-from .store import (
-    LATITUDE_MAX,
-    LATITUDE_MIN,
-    LONGITUDE_MAX,
-    LONGITUDE_MIN,
-    LocationStore,
-    StoreError,
-)
+from .store import LocationStore, StoreError
 
 
 def _ok(data=None):
@@ -74,6 +67,11 @@ class Api:
         self._tz_lookup = tz_lookup or timezones.timezone_name
         self._now = now or timezones.default_now
         self._fetch_json = fetch_json or _urllib_fetch_json
+        # The last position this app successfully set. devicectl cannot
+        # report a device's active simulation or real GPS position, so the
+        # movement simulation can only start from a position the app set
+        # itself (and cleared positions are forgotten).
+        self._last_applied = None
         self._city_run = city_run if city_run is not None else CityRun(
             set_position=self._set_simulated_position
         )
@@ -113,6 +111,7 @@ class Api:
             devicectl.set_location(
                 udid, record["latitude"], record["longitude"], runner=self._runner
             )
+            self._last_applied = (record["latitude"], record["longitude"])
             return _ok({"name": record["name"]})
         except Exception as exc:
             return _fail(exc)
@@ -120,6 +119,7 @@ class Api:
     def clear_location(self, udid):
         try:
             devicectl.clear_location(udid, runner=self._runner)
+            self._last_applied = None
             return _ok()
         except Exception as exc:
             return _fail(exc)
@@ -162,17 +162,21 @@ class Api:
         except Exception as exc:
             return _fail(f"Place search failed: {exc}")
 
-    def start_city_run(self, udid, latitude, longitude, speed_kmh):
-        """Move the device position as a runner from the given start."""
+    def start_city_run(self, udid, speed_kmh):
+        """Start the movement simulation from the last applied position.
+
+        There is no start-from argument on purpose: devicectl cannot report
+        the device's active simulation or real GPS position, so the only
+        meaningful start is the position this app set last.
+        """
+        if self._last_applied is None:
+            return _fail("No location set on the device. Set a location first.")
         try:
-            lat = _to_ranged_float(latitude, "Latitude", LATITUDE_MIN, LATITUDE_MAX)
-            lon = _to_ranged_float(
-                longitude, "Longitude", LONGITUDE_MIN, LONGITUDE_MAX
-            )
             speed = _to_ranged_float(
                 speed_kmh, "Speed (km/h)", SPEED_MIN_KMH, SPEED_MAX_KMH
             )
-            self._city_run.start(udid, lat, lon, speed)
+            latitude, longitude = self._last_applied
+            self._city_run.start(udid, latitude, longitude, speed)
             return _ok(self._city_run.status())
         except Exception as exc:
             return _fail(exc)
