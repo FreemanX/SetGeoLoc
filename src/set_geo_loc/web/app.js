@@ -566,6 +566,17 @@ const TILE_LAYERS = {
 
 let map = null;
 let markerLayer = null;
+// Street-level zoom for views that jump to the position the app set on
+// the device: the locate button and the movement simulation start.
+const DEVICE_ZOOM = 16;
+// True while a movement simulation should keep the device dot centered;
+// a manual map drag (dragstart) cancels it for the rest of that run.
+let followDevice = false;
+
+// Cancel handler for the map's dragstart event.
+function cancelDeviceFollow() {
+  followDevice = false;
+}
 let searchMarker = null;
 // Location id -> its CircleMarker, rebuilt on every render; lets a row
 // click open the popup of the marker it belongs to.
@@ -597,6 +608,7 @@ function initMap() {
   markerLayer = L.layerGroup().addTo(map);
   map.setView([0, 0], 2);
   map.on('click', onMapClick);
+  map.on('dragstart', cancelDeviceFollow);
 }
 
 function renderMarkers() {
@@ -727,7 +739,7 @@ function onLocateClick() {
   if (!map) return;
   const position = state.devicePosition;
   if (position) {
-    map.setView([position.latitude, position.longitude], 14);
+    map.setView([position.latitude, position.longitude], DEVICE_ZOOM);
     return;
   }
   resetMapView();
@@ -742,6 +754,9 @@ function onMapClick(event) {
   const lon = Number(event.latlng.lng.toFixed(5));
   // Clear stale search results, matching the pasted-coordinate path.
   clearSearchResults();
+  // Mirror the paste path: the point lands in the search field so it can
+  // be refined or searched before it is named and added.
+  byId('search-input').value = lat + ', ' + lon;
   pinSearchResult({ name: null, latitude: lat, longitude: lon }, null);
   setStatus(
     'Pinned ' + fmtCoord(lat) + ', ' + fmtCoord(lon) +
@@ -878,7 +893,12 @@ function startCityRun() {
         return;
       }
       state.cityRunRunning = Boolean(result.data.running);
-      if (state.cityRunRunning) beginDeviceTrail(result.data.current);
+      if (state.cityRunRunning && result.data.current) {
+        beginDeviceTrail(result.data.current);
+        map.setView([result.data.current.lat, result.data.current.lon],
+          DEVICE_ZOOM);
+        followDevice = true;
+      }
       updateCityRunLine(result.data);
       updateActionState();
       if (result.data.error) {
@@ -899,6 +919,7 @@ function stopCityRun() {
         return;
       }
       state.cityRunRunning = false;
+      followDevice = false;
       trackDeviceOnStatus(result.data);
       updateCityRunLine(result.data);
       setDevicePulse(false);
@@ -914,8 +935,12 @@ function pollCityRunStatus() {
     if (!result.ok || !state.cityRunRunning) return;
     updateCityRunLine(result.data);
     trackDeviceOnStatus(result.data);
+    if (followDevice && result.data.current) {
+      map.panTo([result.data.current.lat, result.data.current.lon]);
+    }
     if (!result.data.running) {
       state.cityRunRunning = false;
+      followDevice = false;
       setDevicePulse(false);
       updateActionState();
       if (result.data.error) {

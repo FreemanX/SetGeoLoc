@@ -492,3 +492,122 @@ def test_poll_moves_the_device_marker_and_extends_the_trail():
     assert result["trailUpdates"] == [[[35.001, 139.001], [35.001, 139.001]]]
     # The status line names the movement mode.
     assert "following roads" in result["statusLine"]
+
+
+# Device-view zoom and follow: the locate button and the simulation start
+# jump to street level, and a running simulation keeps the device dot
+# centered until the user drags the map or the run ends.
+
+DEVICE_MARKER_STUBS = (
+    "L.marker = function (latlng) {\n"
+    "  const marker = {latlng: latlng, setLatLng: function () {},\n"
+    "    getElement: function () { return null; },\n"
+    "    bindPopup: function () { return marker; },\n"
+    "    addTo: function () { return marker; }};\n"
+    "  return marker;\n"
+    "};\n"
+    "L.divIcon = function () { return {}; };\n"
+    "L.polyline = function (points) {\n"
+    "  return {setLatLngs: function () {},\n"
+    "    addTo: function () { return this; }};\n"
+    "};\n"
+)
+
+
+def test_map_click_prefills_the_search_input():
+    # The clicked point lands in the FIND A PLACE field in the exact form
+    # the coordinate parser accepts, so it can be refined before adding.
+    statements = (
+        js_page()
+        + "onMapClick({latlng: {lat: 35.681234, lng: 139.767123}});\n"
+        + "console.log(JSON.stringify({\n"
+        + "  value: byId('search-input').value,\n"
+        + "  parsed: parseCoordinates(byId('search-input').value)}));"
+    )
+    result = run_app_js(statements)
+    assert result["value"] == "35.68123, 139.76712"
+    assert result["parsed"] == {"lat": 35.68123, "lon": 139.76712}
+
+
+def test_locate_button_zooms_to_street_level():
+    statements = (
+        js_page()
+        + "const views = [];\n"
+        + "map.setView = function (latlng, zoom) { views.push([latlng, zoom]); };\n"
+        + "state.devicePosition = {latitude: 35.0, longitude: 139.0};\n"
+        + "onLocateClick();\n"
+        + "console.log(JSON.stringify({views: views}));"
+    )
+    result = run_app_js(statements)
+    assert result["views"] == [[[35.0, 139.0], 16]]
+
+
+def test_run_start_centers_the_device_and_enables_follow():
+    statements = (
+        js_page("'city-run-status': el(),\n  'city-run-speed': el({value: '10'})")
+        + DEVICE_MARKER_STUBS
+        + "const views = [];\n"
+        + "map.setView = function (latlng, zoom) { views.push([latlng, zoom]); };\n"
+        + "state.devices = [{name: 'test device', udid: 'u'}];\n"
+        + "state.selectedUdid = 'u';\n"
+        + "window.pywebview = {api: {start_city_run: function () {\n"
+        + "  return Promise.resolve({ok: true, data: {running: true,\n"
+        + "    start: {lat: 35.0, lon: 139.0},\n"
+        + "    current: {lat: 35.0, lon: 139.0}, distance_m: 0,\n"
+        + "    elapsed_s: 0, speed_kmh: 10, following_roads: true,\n"
+        + "    error: null}});\n"
+        + "}}};\n"
+        + "startCityRun();\n"
+        + "setTimeout(function () {\n"
+        + "  console.log(JSON.stringify({views: views, follow: followDevice}));\n"
+        + "}, 0);"
+    )
+    result = run_app_js(statements)
+    assert result["views"] == [[[35.0, 139.0], 16]]
+    assert result["follow"] is True
+
+
+def test_poll_follows_the_dot_until_a_drag_or_the_stop():
+    js = (WEB_DIR / "app.js").read_text(encoding="utf-8")
+    # The drag handler must be wired to the map, not just defined.
+    assert "map.on('dragstart', cancelDeviceFollow)" in js
+    statements = (
+        js_page("'city-run-status': el()")
+        + DEVICE_MARKER_STUBS
+        + "const pans = [];\n"
+        + "map.panTo = function (latlng) { pans.push(latlng); };\n"
+        + "state.cityRunRunning = true;\n"
+        + "followDevice = true;\n"
+        + "const status = {value: {running: true, current: {lat: 35.0, lon: 139.0}}};\n"
+        + "window.pywebview = {api: {city_run_status: function () {\n"
+        + "  return Promise.resolve({ok: true, data: Object.assign({\n"
+        + "    start: {lat: 35.0, lon: 139.0}, distance_m: 1, elapsed_s: 1,\n"
+        + "    speed_kmh: 10, following_roads: true, error: null},\n"
+        + "    status.value)});\n"
+        + "}}};\n"
+        + "pollCityRunStatus();\n"
+        + "setTimeout(function () {\n"
+        + "  const whileRunning = pans.slice();\n"
+        + "  cancelDeviceFollow();\n"
+        + "  status.value.current = {lat: 35.1, lon: 139.1};\n"
+        + "  pollCityRunStatus();\n"
+        + "  setTimeout(function () {\n"
+        + "    const afterDrag = pans.slice();\n"
+        + "    followDevice = true;\n"
+        + "    status.value.running = false;\n"
+        + "    pollCityRunStatus();\n"
+        + "    setTimeout(function () {\n"
+        + "      console.log(JSON.stringify({\n"
+        + "        whileRunning: whileRunning, afterDrag: afterDrag,\n"
+        + "        followAfterStop: followDevice}));\n"
+        + "    }, 0);\n"
+        + "  }, 0);\n"
+        + "}, 0);"
+    )
+    result = run_app_js(statements)
+    # While running the map follows each polled position.
+    assert result["whileRunning"] == [[35.0, 139.0]]
+    # After the user drags the map, later positions do not pull the view.
+    assert result["afterDrag"] == [[35.0, 139.0]]
+    # The stop poll re-centers once, then follow mode is off.
+    assert result["followAfterStop"] is False
