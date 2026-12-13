@@ -4,6 +4,7 @@ All collaborators (set callable, random generator, sleep, clock) are
 injected, so every test is deterministic and runs instantly.
 """
 
+import math
 import random
 import threading
 import time
@@ -275,5 +276,127 @@ def test_idle_status_shape():
         "distance_m": 0.0,
         "elapsed_s": 0.0,
         "speed_kmh": None,
+        "following_roads": False,
         "error": None,
     }
+
+
+# --- road following -----------------------------------------------------
+
+# A leg is a planned polyline; the player advances along it and plans the
+# next leg from the end point. These tests inject a planner returning a
+# fixed path, so positions pin the interpolation, the clamp at the leg
+# end, the rollover and the distance accounting.
+
+
+def haversine_m(a, b):
+    """Great-circle distance in meters between two (lat, lon) points."""
+    lat1, lon1 = math.radians(a[0]), math.radians(a[1])
+    lat2, lon2 = math.radians(b[0]), math.radians(b[1])
+    h = (
+        math.sin((lat2 - lat1) / 2) ** 2
+        + math.cos(lat1) * math.cos(lat2) * math.sin((lon2 - lon1) / 2) ** 2
+    )
+    return 2 * 6371000.0 * math.asin(math.sqrt(h))
+
+
+def test_road_leg_positions_distance_and_rollover():
+    plan_calls = []
+
+    def planner(latitude, longitude, rng):
+        plan_calls.append((latitude, longitude))
+        return [(35.0, 139.0), (35.001, 139.0)]
+
+    setter = RecordingSetter()
+    stopper = StopAfter(5)
+    player = CityRun(
+        set_position=setter,
+        rng=random.Random(1),
+        sleep=stopper,
+        clock=lambda: 0.0,
+        plan_leg=planner,
+    )
+    stopper.player = player
+
+    player.start("UDID", 35.0, 139.0, 36.0)  # 36 km/h = 30 m steps
+    wait_until_stopped(player)
+
+    total = haversine_m((35.0, 139.0), (35.001, 139.0))
+
+    def along(distance):
+        # Linear interpolation between the two leg points.
+        return pytest.approx(35.0 + 0.001 * (distance / total), abs=1e-9)
+
+    positions = [(lat, lon) for _, lat, lon in setter.calls]
+    assert len(positions) == 6  # the start position plus five steps
+    assert positions[0] == (35.0, 139.0)
+    assert positions[1][0] == along(30.0)
+    assert positions[1][1] == 139.0
+    assert positions[2][0] == along(60.0)
+    assert positions[3][0] == along(90.0)
+    # Step 4: 30 m to go vs ~21 m of leg left, so the run settles at the
+    # leg end (the overshoot is discarded)...
+    assert positions[4] == (35.001, 139.0)
+    # ...and the next leg is planned from that end point.
+    assert plan_calls == [(35.0, 139.0), (35.001, 139.0)]
+    # Step 5 follows the freshly planned (same) leg from its start.
+    assert positions[5][0] == along(30.0)
+
+    status = player.status()
+    assert status["following_roads"] is True
+    # 30 + 30 + 30 m along the path, ~21 m to the end (the overshoot is
+    # discarded), then 30 m into the next leg.
+    assert status["distance_m"] == pytest.approx(total + 30.0)
+
+
+def test_failed_planning_falls_back_to_wandering_and_retries():
+    plan_calls = []
+
+    def planner(latitude, longitude, rng):
+        plan_calls.append((latitude, longitude))
+        return None
+
+    setter = RecordingSetter()
+    stopper = StopAfter(15)
+    player = CityRun(
+        set_position=setter,
+        rng=random.Random(2),
+        sleep=stopper,
+        clock=lambda: 0.0,
+        plan_leg=planner,
+    )
+    stopper.player = player
+
+    player.start("UDID", 35.0, 139.0, 36.0)  # 30 m steps, 450 m total
+    wait_until_stopped(player)
+
+    status = player.status()
+    assert status["following_roads"] is False
+    assert status["distance_m"] == pytest.approx(15 * 30.0)
+    # The fallback leg is WANDER_LEG_M (400 m): after 14 steps of free
+    # wandering the planner is asked again (two plans: start + retry).
+    assert len(plan_calls) == 2
+
+
+def test_a_zero_length_route_is_rejected_like_a_failed_plan():
+    # OSRM could snap start and destination to the same road point; a
+    # degenerate path must not divide by zero in the interpolation.
+    def planner(latitude, longitude, rng):
+        return [(35.0, 139.0), (35.0, 139.0)]
+
+    setter = RecordingSetter()
+    stopper = StopAfter(3)
+    player = CityRun(
+        set_position=setter,
+        rng=random.Random(3),
+        sleep=stopper,
+        clock=lambda: 0.0,
+        plan_leg=planner,
+    )
+    stopper.player = player
+
+    player.start("UDID", 35.0, 139.0, 36.0)
+    wait_until_stopped(player)
+
+    assert player.status()["following_roads"] is False
+    assert len(setter.calls) == 4  # the start plus three wander steps
