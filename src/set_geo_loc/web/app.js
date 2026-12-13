@@ -323,6 +323,7 @@ function reloadLocations() {
       state.lastAppliedId = null;
     }
     renderLocations();
+    renderMarkers();
     updateActionState();
     tickClocks();
   });
@@ -421,6 +422,144 @@ function clearSimulatedLocation() {
   });
 }
 
+// --- map ---------------------------------------------------------------
+
+// The Leaflet map is created once; markers live in a layer group that is
+// emptied and refilled on every reloadLocations, mirroring renderLocations.
+// CircleMarker draws SVG only, so the bundled Leaflet needs no image assets.
+
+const TILE_LAYERS = {
+  street: {
+    url: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+    attribution: '(c) OpenStreetMap contributors',
+  },
+  satellite: {
+    url: 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
+    attribution: 'Esri, Maxar, Earthstar Geographics',
+  },
+};
+
+let map = null;
+let markerLayer = null;
+let clickPopup = null;
+let clickPopupTimer = null;
+let markersRendered = false;
+let lastRenderedAppliedId = null;
+
+function initMap() {
+  if (map) return;
+  map = L.map('map');
+  const layers = {};
+  Object.keys(TILE_LAYERS).forEach(function (key) {
+    const spec = TILE_LAYERS[key];
+    layers[key] = L.tileLayer(spec.url, {
+      attribution: spec.attribution,
+      maxZoom: 19,
+    });
+  });
+  layers.street.addTo(map);
+  // Expanded, so the control needs no icon image asset.
+  L.control.layers(layers, null, { collapsed: false }).addTo(map);
+  markerLayer = L.layerGroup().addTo(map);
+  map.setView([0, 0], 2);
+  map.on('click', onMapClick);
+}
+
+function renderMarkers() {
+  if (!map) return;
+  markerLayer.clearLayers();
+  state.locations.forEach(function (location) {
+    markerLayer.addLayer(locationMarker(location));
+  });
+  const appliedChanged = lastRenderedAppliedId !== state.lastAppliedId;
+  const firstRender = !markersRendered;
+  markersRendered = true;
+  lastRenderedAppliedId = state.lastAppliedId;
+  updateMapView(firstRender, appliedChanged);
+}
+
+function locationMarker(location) {
+  const applied = location.id === state.lastAppliedId;
+  const marker = L.circleMarker([location.latitude, location.longitude], {
+    radius: applied ? 8 : 5,
+    className: applied ? 'map-marker applied' : 'map-marker',
+  });
+  marker.bindPopup(markerPopup(location));
+  return marker;
+}
+
+function markerPopup(location) {
+  const popup = document.createElement('div');
+  const name = document.createElement('strong');
+  name.textContent = location.name;
+  const coords = document.createElement('div');
+  coords.textContent = fmtCoord(location.latitude) + ', ' +
+    fmtCoord(location.longitude);
+  popup.appendChild(name);
+  popup.appendChild(coords);
+  return popup;
+}
+
+// View policy: empty list resets to the world view; a newly applied
+// location pans to it; the first render fits all markers. Other reloads
+// (add, remove, external file change) keep the user's pan and zoom.
+
+function updateMapView(firstRender, appliedChanged) {
+  if (!state.locations.length) {
+    map.setView([0, 0], 2);
+    return;
+  }
+  if (appliedChanged && state.lastAppliedId) {
+    const applied = state.locations.find(function (l) {
+      return l.id === state.lastAppliedId;
+    });
+    if (applied) {
+      map.setView([applied.latitude, applied.longitude],
+        Math.max(map.getZoom(), 5));
+      return;
+    }
+  }
+  if (firstRender) fitToMarkers();
+}
+
+function fitToMarkers() {
+  const bounds = L.latLngBounds(state.locations.map(function (l) {
+    return [l.latitude, l.longitude];
+  }));
+  // maxZoom keeps a single location from zooming in to street level.
+  map.fitBounds(bounds, { padding: [30, 30], maxZoom: 12 });
+}
+
+// A map click fills the add form's coordinate fields and shows a transient
+// popup with the same values, so they can be copied; the form is never
+// auto-submitted.
+
+function onMapClick(event) {
+  const lat = event.latlng.lat.toFixed(5);
+  const lon = event.latlng.lng.toFixed(5);
+  byId('latitude').value = lat;
+  byId('longitude').value = lon;
+  if (clickPopup) map.closePopup(clickPopup);
+  clickPopup = L.popup({ closeButton: false })
+    .setLatLng(event.latlng)
+    .setContent(lat + ', ' + lon)
+    .openOn(map);
+  clearTimeout(clickPopupTimer);
+  clickPopupTimer = setTimeout(function () {
+    map.closePopup(clickPopup);
+    clickPopup = null;
+  }, 5000);
+}
+
+function toggleMap() {
+  const panel = byId('map-panel');
+  const collapsed = panel.classList.toggle('collapsed');
+  const button = byId('map-toggle');
+  button.textContent = collapsed ? 'Show map' : 'Hide map';
+  button.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
+  if (!collapsed) map.invalidateSize();
+}
+
 // --- live clocks ------------------------------------------------------
 
 // Each row carries the UTC offset from the last list load; the offset is
@@ -460,6 +599,11 @@ function onAnyClick(event) {
 }
 
 function init() {
+  initMap();
+  byId('map-toggle').addEventListener('click', toggleMap);
+  window.addEventListener('resize', function () {
+    map.invalidateSize();
+  });
   byId('refresh-devices').addEventListener('click', refreshDevices);
   byId('device-select').addEventListener('change', onDeviceChange);
   byId('add-form').addEventListener('submit', addLocation);

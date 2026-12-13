@@ -18,6 +18,8 @@
     --danger: #ff453a;
     --success: #30d158;
     --input-bg: #1f1f23;
+    --marker-stroke: #7fa8d4;
+    --marker-fill: #4c7bb0;
   }
 }
 
@@ -34,6 +36,8 @@
     --danger: #ff3b30;
     --success: #248a3d;
     --input-bg: #ffffff;
+    --marker-stroke: #2e6bb0;
+    --marker-fill: #7fb0e0;
   }
 }
 
@@ -236,6 +240,90 @@ button.remove.armed {
 .form-row-pair input {
   flex: 1;
   min-width: 0;
+}
+
+/* --- map panel --------------------------------------------------------- */
+
+/* The right panel is a vertical stack: the map takes about 45% of the
+   height, the locations table fills the rest. */
+
+.map-panel {
+  flex: 0 0 45%;
+  min-height: 180px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.map-panel.collapsed {
+  flex-basis: auto;
+  min-height: 0;
+}
+
+.map-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.map {
+  flex: 1;
+  min-height: 0;
+  border: 1px solid var(--panel-border);
+  border-radius: 8px;
+  overflow: hidden;
+}
+
+.map-panel.collapsed .map {
+  display: none;
+}
+
+/* Saved locations: a small neutral dot; the applied one: accent. The
+   colors live in CSS variables so both themes work without JS changes. */
+
+.map-marker {
+  stroke: var(--marker-stroke);
+  fill: var(--marker-fill);
+  fill-opacity: 0.35;
+  stroke-width: 1.5;
+}
+
+.map-marker.applied {
+  stroke: var(--accent);
+  fill: var(--accent);
+  fill-opacity: 0.25;
+  stroke-width: 2.5;
+}
+
+/* Leaflet theming: tiles are bright, the controls follow the app theme. */
+
+.leaflet-container {
+  background: var(--bg);
+  font-size: 12px;
+}
+
+@media (prefers-color-scheme: dark) {
+  .leaflet-control-attribution {
+    background: rgba(42, 42, 46, 0.85);
+    color: var(--text-secondary);
+  }
+
+  .leaflet-control-attribution a {
+    color: var(--accent);
+  }
+
+  .leaflet-control-layers {
+    background: var(--panel);
+    color: var(--text);
+    border-color: var(--panel-border);
+  }
+
+  .leaflet-popup-content-wrapper,
+  .leaflet-popup-tip {
+    background: var(--panel);
+    color: var(--text);
+  }
 }
 
 /* --- coordinate table -------------------------------------------------- */

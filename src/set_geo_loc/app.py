@@ -18,7 +18,7 @@ def main():
         str(INDEX_PATH),
         js_api=Api(),
         width=1040,
-        height=680,
-        min_size=(860, 520),
+        height=780,
+        min_size=(860, 620),
     )
     webview.start(icon=str(ICON_PATH))

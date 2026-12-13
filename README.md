@@ -16,6 +16,9 @@ locations.
   operation reports success or the devicectl error text.
 - Shows each location's timezone (derived offline from the coordinates via
   timezonefinder) and its current local time.
+- Interactive map above the table (Leaflet, bundled locally, no API keys):
+  street and satellite tiles, a marker per saved location with the applied
+  one highlighted, and a click on the map fills the add form's coordinates.
 - Click a column header (name, latitude, longitude, timezone) to sort the
   table; the sort survives reloads.
 - The table refreshes itself within a couple of seconds when

@@ -4,6 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>set-geo-loc</title>
+  <link rel="stylesheet" href="vendor/leaflet/leaflet.css">
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
@@ -48,6 +49,13 @@
     </aside>
 
     <section class="table-panel">
+      <section class="map-panel" id="map-panel">
+        <div class="map-header">
+          <h2 class="panel-title">Map</h2>
+          <button id="map-toggle" type="button" aria-expanded="true">Hide map</button>
+        </div>
+        <div id="map" class="map"></div>
+      </section>
       <h2 class="panel-title">Saved locations</h2>
       <div class="table-scroll">
         <table class="location-table">
@@ -67,6 +75,7 @@
       <p id="no-locations" class="empty hidden">No saved locations yet. Add one on the left.</p>
     </section>
   </main>
+  <script src="vendor/leaflet/leaflet.js"></script>
   <script src="app.js"></script>
 </body>
 </html>
