@@ -28,13 +28,15 @@ class FakeRunner:
         return subprocess.CompletedProcess(argv, self.returncode, "", self.stderr)
 
 
-def make_api(tmp_path, runner=None, tz_lookup=None, city_run=None):
+def make_api(tmp_path, runner=None, tz_lookup=None, city_run=None,
+             fetch_json=None):
     return Api(
         runner=runner or FakeRunner(),
         store_path=tmp_path / "locations.json",
         tz_lookup=tz_lookup or (lambda lat, lon: "Asia/Tokyo"),
         now=lambda: datetime(2025, 1, 15, 12, 0, 0, tzinfo=timezone.utc),
         city_run=city_run,
+        fetch_json=fetch_json,
     )
 
 
@@ -204,6 +206,91 @@ def test_list_devices_passes_through_devices(tmp_path):
     assert result["ok"] is True
     assert result["data"][0]["udid"] == UDID
     assert result["data"][0]["name"] == "Test iPhone"
+
+
+class FakeFetch:
+    """Stands in for the Nominatim HTTP fetch; records every request."""
+
+    def __init__(self, payload=None, error=None):
+        self.requests = []
+        self.payload = payload
+        self.error = error
+
+    def __call__(self, url, headers):
+        self.requests.append({"url": url, "headers": headers})
+        if self.error is not None:
+            raise self.error
+        return self.payload
+
+
+NOMINATIM_PAYLOAD = [
+    {
+        "display_name": "Tokyo Tower, 4-2-8 Shibakoen, Minato City, Tokyo, "
+        "105-0011, Japan",
+        "lat": "35.658581",
+        "lon": "139.745433",
+        "type": "attraction",
+    },
+    {
+        "display_name": "Tokyo Tower, Toronto, Ontario, Canada",
+        "lat": "43.6412",
+        "lon": "-79.4215",
+        "type": "neighbourhood",
+    },
+]
+
+
+def test_search_places_parses_nominatim_results(tmp_path):
+    fetch = FakeFetch(payload=NOMINATIM_PAYLOAD)
+    api = make_api(tmp_path, fetch_json=fetch)
+
+    result = api.search_places("Tokyo Tower")
+
+    assert result == {
+        "ok": True,
+        "data": [
+            {
+                "name": NOMINATIM_PAYLOAD[0]["display_name"],
+                "latitude": 35.658581,
+                "longitude": 139.745433,
+                "type": "attraction",
+            },
+            {
+                "name": NOMINATIM_PAYLOAD[1]["display_name"],
+                "latitude": 43.6412,
+                "longitude": -79.4215,
+                "type": "neighbourhood",
+            },
+        ],
+    }
+
+
+def test_search_places_builds_the_policy_compliant_request(tmp_path):
+    fetch = FakeFetch(payload=[])
+    api = make_api(tmp_path, fetch_json=fetch)
+
+    api.search_places("Main Street & Co")
+
+    request = fetch.requests[0]
+    assert request["url"].startswith("https://nominatim.openstreetmap.org/search?")
+    # The query must be urlencoded: spaces as +, the ampersand escaped.
+    assert "q=Main+Street+%26+Co" in request["url"]
+    assert "format=json" in request["url"]
+    assert "limit=5" in request["url"]
+    # Nominatim requires a identifying User-Agent.
+    assert request["headers"]["User-Agent"] == (
+        "set-geo-loc/0.1 (open-source testing tool)"
+    )
+
+
+def test_search_places_network_error_returns_readable_failure(tmp_path):
+    fetch = FakeFetch(error=OSError("network is down"))
+    api = make_api(tmp_path, fetch_json=fetch)
+
+    result = api.search_places("Tokyo")
+
+    assert result["ok"] is False
+    assert "network is down" in result["error"]
 
 
 class FakeCityRun:

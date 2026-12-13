@@ -5,7 +5,10 @@ Every method returns ``{"ok": True, "data": ...}`` or ``{"ok": False,
 runner, store path, timezone lookup and clock are injectable for tests.
 """
 
+import json
 import math
+import urllib.parse
+import urllib.request
 
 from . import devicectl, timezones
 from .cityrun import SPEED_MAX_KMH, SPEED_MIN_KMH, CityRun
@@ -46,15 +49,31 @@ def _to_ranged_float(value, label, low, high):
     return number
 
 
+# --- Nominatim place search -------------------------------------------
+
+NOMINATIM_SEARCH_URL = "https://nominatim.openstreetmap.org/search"
+NOMINATIM_USER_AGENT = "set-geo-loc/0.1 (open-source testing tool)"
+NOMINATIM_TIMEOUT_S = 10.0
+NOMINATIM_LIMIT = 5
+
+
+def _urllib_fetch_json(url, headers):
+    """Default HTTP seam: GET url with headers, parse the JSON body."""
+    request = urllib.request.Request(url, headers=headers)
+    with urllib.request.urlopen(request, timeout=NOMINATIM_TIMEOUT_S) as response:
+        return json.loads(response.read().decode("utf-8"))
+
+
 class Api:
     """Methods exposed to the frontend as ``pywebview.api.<method>(...)``."""
 
     def __init__(self, runner=None, store_path=None, tz_lookup=None, now=None,
-                 city_run=None):
+                 city_run=None, fetch_json=None):
         self._runner = runner
         self._store = LocationStore(store_path) if store_path else LocationStore()
         self._tz_lookup = tz_lookup or timezones.timezone_name
         self._now = now or timezones.default_now
+        self._fetch_json = fetch_json or _urllib_fetch_json
         self._city_run = city_run if city_run is not None else CityRun(
             set_position=self._set_simulated_position
         )
@@ -111,6 +130,37 @@ class Api:
             return _ok(self._store.change_token())
         except Exception as exc:
             return _fail(exc)
+
+    def search_places(self, query):
+        """Search Nominatim for up to NOMINATIM_LIMIT places by name.
+
+        Nominatim usage policy: at most 1 request per second and an
+        identifying User-Agent. This app complies because the frontend
+        only searches on an explicit button click and never runs requests
+        in parallel.
+        """
+        try:
+            text = query.strip() if isinstance(query, str) else ""
+            if not text:
+                return _fail("Enter a place to search for.")
+            params = urllib.parse.urlencode(
+                {"q": text, "format": "json", "limit": NOMINATIM_LIMIT}
+            )
+            items = self._fetch_json(
+                f"{NOMINATIM_SEARCH_URL}?{params}",
+                {"User-Agent": NOMINATIM_USER_AGENT},
+            )
+            return _ok([
+                {
+                    "name": item["display_name"],
+                    "latitude": float(item["lat"]),
+                    "longitude": float(item["lon"]),
+                    "type": item.get("type", ""),
+                }
+                for item in items
+            ])
+        except Exception as exc:
+            return _fail(f"Place search failed: {exc}")
 
     def start_city_run(self, udid, latitude, longitude, speed_kmh):
         """Move the device position as a runner from the given start."""
