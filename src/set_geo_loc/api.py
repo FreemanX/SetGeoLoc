@@ -8,7 +8,15 @@ runner, store path, timezone lookup and clock are injectable for tests.
 import math
 
 from . import devicectl, timezones
-from .store import LocationStore, StoreError
+from .cityrun import SPEED_MAX_KMH, SPEED_MIN_KMH, CityRun
+from .store import (
+    LATITUDE_MAX,
+    LATITUDE_MIN,
+    LONGITUDE_MAX,
+    LONGITUDE_MIN,
+    LocationStore,
+    StoreError,
+)
 
 
 def _ok(data=None):
@@ -30,14 +38,26 @@ def _to_float(value, label):
     return number
 
 
+def _to_ranged_float(value, label, low, high):
+    """Convert a bridge value to a float within [low, high] or raise."""
+    number = _to_float(value, label)
+    if not low <= number <= high:
+        raise StoreError(f"{label} must be between {low} and {high}.")
+    return number
+
+
 class Api:
     """Methods exposed to the frontend as ``pywebview.api.<method>(...)``."""
 
-    def __init__(self, runner=None, store_path=None, tz_lookup=None, now=None):
+    def __init__(self, runner=None, store_path=None, tz_lookup=None, now=None,
+                 city_run=None):
         self._runner = runner
         self._store = LocationStore(store_path) if store_path else LocationStore()
         self._tz_lookup = tz_lookup or timezones.timezone_name
         self._now = now or timezones.default_now
+        self._city_run = city_run if city_run is not None else CityRun(
+            set_position=self._set_simulated_position
+        )
 
     def list_devices(self):
         try:
@@ -91,6 +111,40 @@ class Api:
             return _ok(self._store.change_token())
         except Exception as exc:
             return _fail(exc)
+
+    def start_city_run(self, udid, latitude, longitude, speed_kmh):
+        """Move the device position as a runner from the given start."""
+        try:
+            lat = _to_ranged_float(latitude, "Latitude", LATITUDE_MIN, LATITUDE_MAX)
+            lon = _to_ranged_float(
+                longitude, "Longitude", LONGITUDE_MIN, LONGITUDE_MAX
+            )
+            speed = _to_ranged_float(
+                speed_kmh, "Speed (km/h)", SPEED_MIN_KMH, SPEED_MAX_KMH
+            )
+            self._city_run.start(udid, lat, lon, speed)
+            return _ok(self._city_run.status())
+        except Exception as exc:
+            return _fail(exc)
+
+    def stop_city_run(self):
+        """Stop the active city run; keeps the last status visible."""
+        try:
+            self._city_run.stop()
+            return _ok(self._city_run.status())
+        except Exception as exc:
+            return _fail(exc)
+
+    def city_run_status(self):
+        """Live status of the city run: positions, distance, time, error."""
+        try:
+            return _ok(self._city_run.status())
+        except Exception as exc:
+            return _fail(exc)
+
+    def _set_simulated_position(self, udid, latitude, longitude):
+        """Bridge the city-run player to devicectl (used by the default run)."""
+        devicectl.set_location(udid, latitude, longitude, runner=self._runner)
 
     def _find_location(self, location_id):
         for record in self._store.list():

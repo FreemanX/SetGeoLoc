@@ -11,6 +11,7 @@ const state = {
   busy: false,
   sortKey: null,
   sortAscending: true,
+  cityRunRunning: false,
 };
 
 function byId(id) {
@@ -52,11 +53,15 @@ function setBusy(busy) {
 
 function updateActionState() {
   const deviceChosen = Boolean(state.selectedUdid);
-  const buttons = document.querySelectorAll('button');
-  buttons.forEach(function (btn) {
+  document.querySelectorAll('button').forEach(function (btn) {
     const needsDevice = btn.dataset.needsDevice === 'true';
-    const baseDisabled = needsDevice && !deviceChosen;
-    btn.disabled = baseDisabled || state.busy;
+    let disabled = (needsDevice && !deviceChosen) || state.busy;
+    if (btn.id === 'city-run-start-button') {
+      disabled = disabled || !state.locations.length;
+    } else if (btn.id === 'city-run-stop-button') {
+      disabled = disabled || !state.cityRunRunning;
+    }
+    btn.disabled = disabled;
   });
 }
 
@@ -324,6 +329,8 @@ function reloadLocations() {
     }
     renderLocations();
     renderMarkers();
+
+    renderCityRunStart();
     updateActionState();
     tickClocks();
   });
@@ -560,6 +567,143 @@ function toggleMap() {
   if (!collapsed) map.invalidateSize();
 }
 
+// --- city run ---------------------------------------------------------
+
+// The player lives in the backend; the frontend starts and stops it and
+// polls the status once a second while a run is active.
+
+function renderCityRunStart() {
+  const select = byId('city-run-start');
+  // Capture the selection before the options are wiped, so a store
+  // reload does not snap the picker back to the default location.
+  const previous = select.value;
+  select.textContent = '';
+  if (!state.locations.length) {
+    const option = document.createElement('option');
+    option.value = '';
+    option.textContent = 'No saved locations';
+    select.appendChild(option);
+    select.disabled = true;
+    return;
+  }
+  select.disabled = false;
+  state.locations.forEach(function (location) {
+    const option = document.createElement('option');
+    option.value = location.id;
+    option.textContent = location.name;
+    select.appendChild(option);
+  });
+  const stillThere = function (id) {
+    return state.locations.some(function (l) { return l.id === id; });
+  };
+  // Default: the location marked "current" in this session, else first.
+  const preferred = state.lastAppliedId && stillThere(state.lastAppliedId)
+    ? state.lastAppliedId
+    : state.locations[0].id;
+  select.value = previous && stillThere(previous) ? previous : preferred;
+}
+
+function startCityRun() {
+  const device = selectedDevice();
+  if (!device) {
+    setStatus('Select a device first.', 'error');
+    return;
+  }
+  const location = state.locations.find(function (l) {
+    return l.id === byId('city-run-start').value;
+  });
+  if (!location) {
+    setStatus('Pick a saved location to start from.', 'error');
+    return;
+  }
+  const speed = Number(byId('city-run-speed').value);
+  if (!isFinite(speed) || speed < 0.5 || speed > 40) {
+    setStatus('Speed must be between 0.5 and 40 km/h.', 'error');
+    return;
+  }
+  runBusy(function () {
+    setStatus('Starting city run from "' + location.name + '"...', 'info');
+    return call(
+      'start_city_run', device.udid,
+      String(location.latitude), String(location.longitude), String(speed)
+    ).then(function (result) {
+      if (!result.ok) {
+        setStatus(result.error, 'error');
+        return;
+      }
+      state.cityRunRunning = Boolean(result.data.running);
+      updateCityRunLine(result.data);
+      updateActionState();
+      if (result.data.error) {
+        setStatus('City run failed: ' + result.data.error, 'error');
+      } else {
+        setStatus('City run started from "' + location.name + '".', 'success');
+      }
+    });
+  });
+}
+
+function stopCityRun() {
+  runBusy(function () {
+    setStatus('Stopping city run...', 'info');
+    return call('stop_city_run').then(function (result) {
+      if (!result.ok) {
+        setStatus(result.error, 'error');
+        return;
+      }
+      state.cityRunRunning = false;
+      updateCityRunLine(result.data);
+      updateActionState();
+      setStatus('City run stopped.', 'success');
+    });
+  });
+}
+
+function pollCityRunStatus() {
+  if (!state.cityRunRunning) return;
+  call('city_run_status').then(function (result) {
+    if (!result.ok || !state.cityRunRunning) return;
+    updateCityRunLine(result.data);
+    if (!result.data.running) {
+      state.cityRunRunning = false;
+      updateActionState();
+      if (result.data.error) {
+        setStatus('City run stopped: ' + result.data.error, 'error');
+      } else {
+        setStatus('City run ended.', 'info');
+      }
+    }
+  });
+}
+
+function updateCityRunLine(data) {
+  const el = byId('city-run-status');
+  if (!data || !data.current) {
+    el.classList.add('hidden');
+    return;
+  }
+  const line = (data.distance_m / 1000).toFixed(2) + ' km, ' +
+    fmtElapsed(data.elapsed_s);
+  let text;
+  if (data.running) {
+    text = 'Running - ' + line;
+  } else if (data.error) {
+    text = 'Stopped at ' + line + ': ' + data.error;
+  } else {
+    text = 'Stopped at ' + line;
+  }
+  el.textContent = text;
+  el.classList.toggle('running', Boolean(data.running));
+  el.classList.remove('hidden');
+}
+
+function fmtElapsed(seconds) {
+  const total = Math.max(0, Math.floor(Number(seconds) || 0));
+  const minutes = Math.floor(total / 60);
+  const rest = total % 60;
+  return String(minutes).padStart(2, '0') + ':' + String(rest).padStart(2, '0');
+}
+
 // --- live clocks ------------------------------------------------------
 
 // Each row carries the UTC offset from the last list load; the offset is
@@ -608,6 +752,8 @@ function init() {
   byId('device-select').addEventListener('change', onDeviceChange);
   byId('add-form').addEventListener('submit', addLocation);
   byId('clear-location').addEventListener('click', clearSimulatedLocation);
+  byId('city-run-start-button').addEventListener('click', startCityRun);
+  byId('city-run-stop-button').addEventListener('click', stopCityRun);
   document.querySelectorAll('.sort-header').forEach(function (btn) {
     btn.dataset.label = btn.textContent;
     btn.addEventListener('click', function () {
@@ -617,6 +763,7 @@ function init() {
   document.addEventListener('click', onAnyClick);
   updateActionState();
   setInterval(tickClocks, 1000);
+  setInterval(pollCityRunStatus, 1000);
   setInterval(watchStoreChanges, 2000);
   refreshDevices().then(reloadLocations);
 }

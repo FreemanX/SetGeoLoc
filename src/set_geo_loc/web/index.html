@@ -37,6 +37,20 @@
         </form>
       </section>
 
+      <section class="panel city-run-panel">
+        <h2 class="panel-title">City run</h2>
+        <label class="field-label" for="city-run-start">Start from</label>
+        <select id="city-run-start"></select>
+        <label class="field-label" for="city-run-speed">Speed (km/h)</label>
+        <input id="city-run-speed" type="number" min="0.5" max="40" step="0.5" value="10">
+        <p class="hint">Typical run: 8-13</p>
+        <div class="form-row-pair">
+          <button id="city-run-start-button" type="button" class="primary" data-needs-device="true">Start</button>
+          <button id="city-run-stop-button" type="button">Stop</button>
+        </div>
+        <p id="city-run-status" class="city-run-status hidden"></p>
+      </section>
+
       <section class="panel footer-panel">
         <button id="clear-location" type="button" class="danger wide" data-needs-device="true">Clear simulated location</button>
         <p class="footer-note">
