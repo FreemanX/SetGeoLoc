@@ -9,8 +9,9 @@ import json
 import math
 import urllib.parse
 import urllib.request
+import webbrowser
 
-from . import devicectl, timezones
+from . import devicectl, routing, timezones
 from .cityrun import SPEED_MAX_KMH, SPEED_MIN_KMH, CityRun
 from .store import LocationStore, StoreError
 
@@ -45,7 +46,6 @@ def _to_ranged_float(value, label, low, high):
 # --- Nominatim place search -------------------------------------------
 
 NOMINATIM_SEARCH_URL = "https://nominatim.openstreetmap.org/search"
-NOMINATIM_USER_AGENT = "set-geo-loc/0.1 (open-source testing tool)"
 NOMINATIM_TIMEOUT_S = 10.0
 NOMINATIM_LIMIT = 5
 
@@ -61,19 +61,23 @@ class Api:
     """Methods exposed to the frontend as ``pywebview.api.<method>(...)``."""
 
     def __init__(self, runner=None, store_path=None, tz_lookup=None, now=None,
-                 city_run=None, fetch_json=None):
+                 city_run=None, fetch_json=None, opener=None):
         self._runner = runner
         self._store = LocationStore(store_path) if store_path else LocationStore()
         self._tz_lookup = tz_lookup or timezones.timezone_name
         self._now = now or timezones.default_now
         self._fetch_json = fetch_json or _urllib_fetch_json
+        self._opener = opener if opener is not None else webbrowser.open
         # The last position this app successfully set. devicectl cannot
         # report a device's active simulation or real GPS position, so the
         # movement simulation can only start from a position the app set
         # itself (and cleared positions are forgotten).
         self._last_applied = None
         self._city_run = city_run if city_run is not None else CityRun(
-            set_position=self._set_simulated_position
+            set_position=self._set_simulated_position,
+            plan_leg=lambda lat, lon, rng: routing.plan_leg(
+                lat, lon, rng, self._fetch_json
+            ),
         )
 
     def list_devices(self):
@@ -148,7 +152,7 @@ class Api:
             )
             items = self._fetch_json(
                 f"{NOMINATIM_SEARCH_URL}?{params}",
-                {"User-Agent": NOMINATIM_USER_AGENT},
+                {"User-Agent": routing.USER_AGENT},
             )
             return _ok([
                 {
@@ -196,9 +200,41 @@ class Api:
         except Exception as exc:
             return _fail(exc)
 
+    def device_position(self):
+        """The position this app last set on the device, or None.
+
+        devicectl cannot report a device's active position, so this is
+        the app's own record: set by set_location and kept moving by the
+        movement simulation, cleared by clear_location.
+        """
+        if self._last_applied is None:
+            return _ok(None)
+        latitude, longitude = self._last_applied
+        return _ok({"latitude": latitude, "longitude": longitude})
+
+    def open_external(self, url):
+        """Open a URL in the system browser; only http(s) is allowed.
+
+        The app view must never navigate away: pywebview has no back
+        button, so an in-app navigation would lose the UI.
+        """
+        scheme = urllib.parse.urlsplit(str(url)).scheme
+        if scheme not in ("http", "https"):
+            return _fail("Only http and https links can be opened.")
+        try:
+            if not self._opener(url):
+                return _fail("Could not open the link.")
+        except Exception as exc:
+            return _fail(exc)
+        return _ok()
+
     def _set_simulated_position(self, udid, latitude, longitude):
         """Bridge the city-run player to devicectl (used by the default run)."""
         devicectl.set_location(udid, latitude, longitude, runner=self._runner)
+        # The simulation moved the device, so the app's record of the
+        # last set position moves with it; the next run continues from
+        # there instead of jumping back to its start.
+        self._last_applied = (latitude, longitude)
 
     def _find_location(self, location_id):
         for record in self._store.list():
