@@ -154,6 +154,18 @@ input:focus {
   border-color: var(--accent);
 }
 
+/* Leaflet's layer radios must keep their native size: the global input
+   rule above (width: 100%, padding, border) would stretch each radio
+   into a wide invisible box, pushing the layer names out of the
+   control so they get clipped at the map edge. */
+.leaflet-control-layers input {
+  width: auto;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+
 /* --- buttons ---------------------------------------------------------- */
 
 button {
