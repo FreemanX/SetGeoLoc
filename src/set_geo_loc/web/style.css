@@ -361,6 +361,26 @@ button.remove.armed {
   }
 }
 
+/* Locate control: a hand-rolled control styled like the bundled ones;
+   the icon follows the button text color via currentColor. */
+
+.locate-control .locate-button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border: none;
+  border-radius: 4px;
+  background: var(--panel);
+  color: var(--text);
+}
+
+.locate-control .locate-button:hover:not(:disabled) {
+  color: var(--accent);
+}
+
 /* --- coordinate table -------------------------------------------------- */
 
 .location-table {
@@ -408,6 +428,12 @@ button.remove.armed {
 
 .location-table tbody tr:hover {
   background: var(--row-hover);
+}
+
+/* Rows zoom the map on click (buttons in the row excluded by app.js). */
+
+.location-table tbody tr.location {
+  cursor: pointer;
 }
 
 .location-table td.num {

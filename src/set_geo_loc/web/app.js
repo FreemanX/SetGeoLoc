@@ -57,6 +57,9 @@ function setBusy(busy) {
 function updateActionState() {
   const deviceChosen = Boolean(state.selectedUdid);
   document.querySelectorAll('button').forEach(function (btn) {
+    // View-only buttons (the locate control) never touch the backend,
+    // so a busy operation does not disable them.
+    if (btn.dataset.viewOnly === 'true') return;
     const needsDevice = btn.dataset.needsDevice === 'true';
     let disabled = (needsDevice && !deviceChosen) || state.busy;
     if (btn.id === 'city-run-start-button') {
@@ -249,6 +252,12 @@ function locationRow(location) {
   const actionsCell = document.createElement('td');
   actionsCell.appendChild(locationActions(location));
   tr.appendChild(actionsCell);
+  // Clicking a row zooms the map to that location; the Set/Remove
+  // buttons in the row are not row clicks.
+  tr.addEventListener('click', function (event) {
+    if (event.target.closest('button')) return;
+    focusLocation(location);
+  });
   return tr;
 }
 
@@ -557,6 +566,9 @@ const TILE_LAYERS = {
 let map = null;
 let markerLayer = null;
 let searchMarker = null;
+// Location id -> its CircleMarker, rebuilt on every render; lets a row
+// click open the popup of the marker it belongs to.
+let markerById = {};
 let markersRendered = false;
 let lastRenderedAppliedId = null;
 
@@ -574,6 +586,7 @@ function initMap() {
   layers.street.addTo(map);
   // Expanded, so the control needs no icon image asset.
   L.control.layers(layers, null, { collapsed: false }).addTo(map);
+  map.addControl(new LocateControl());
   markerLayer = L.layerGroup().addTo(map);
   map.setView([0, 0], 2);
   map.on('click', onMapClick);
@@ -582,8 +595,11 @@ function initMap() {
 function renderMarkers() {
   if (!map) return;
   markerLayer.clearLayers();
+  markerById = {};
   state.locations.forEach(function (location) {
-    markerLayer.addLayer(locationMarker(location));
+    const marker = locationMarker(location);
+    markerLayer.addLayer(marker);
+    markerById[location.id] = marker;
   });
   const appliedChanged = lastRenderedAppliedId !== state.lastAppliedId;
   const firstRender = !markersRendered;
@@ -620,7 +636,7 @@ function markerPopup(location) {
 
 function updateMapView(firstRender, appliedChanged) {
   if (!state.locations.length) {
-    map.setView([0, 0], 2);
+    resetMapView();
     return;
   }
   if (appliedChanged && state.lastAppliedId) {
@@ -642,6 +658,71 @@ function fitToMarkers() {
   }));
   // maxZoom keeps a single location from zooming in to street level.
   map.fitBounds(bounds, { padding: [30, 30], maxZoom: 12 });
+}
+
+// A table row click pans/zooms to the location and opens its popup.
+
+function focusLocation(location) {
+  if (!map) return;
+  map.setView([location.latitude, location.longitude], 14);
+  const marker = markerById[location.id];
+  if (marker) marker.openPopup();
+}
+
+// Reset the view: over all markers, or the world view when the store
+// is empty. Shared by the locate control and the empty-list render.
+
+function resetMapView() {
+  if (!state.locations.length) {
+    map.setView([0, 0], 2);
+    return;
+  }
+  fitToMarkers();
+}
+
+// --- locate control ---------------------------------------------------
+
+// A hand-rolled Leaflet control (no plugin): one button that jumps to the
+// location applied last in this session, or resets the view when nothing
+// was applied. The icon is inline SVG (ASCII source, no image asset) and
+// follows the button color through currentColor.
+
+const LOCATE_ICON =
+  '<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">' +
+  '<circle cx="8" cy="8" r="4" fill="none" stroke="currentColor" stroke-width="1.5"/>' +
+  '<circle cx="8" cy="8" r="1.5" fill="currentColor"/>' +
+  '<path d="M8 0.5v2.5M8 13v2.5M0.5 8h2.5M13 8h2.5" stroke="currentColor" stroke-width="1.5"/>' +
+  '</svg>';
+
+const LocateControl = L.Control.extend({
+  options: { position: 'topright' },
+  onAdd: function () {
+    const container = L.DomUtil.create('div', 'leaflet-bar locate-control');
+    const button = L.DomUtil.create('button', 'locate-button', container);
+    button.type = 'button';
+    button.title = 'Locate set location';
+    button.setAttribute('aria-label', 'Locate set location');
+    button.dataset.viewOnly = 'true';
+    button.innerHTML = LOCATE_ICON;
+    button.addEventListener('click', onLocateClick);
+    L.DomEvent.disableClickPropagation(container);
+    return container;
+  },
+});
+
+// The locate button: jump to the location applied last in this session
+// (the "current" one), or reset the view when nothing was applied.
+
+function onLocateClick() {
+  if (!map) return;
+  const applied = state.locations.find(function (l) {
+    return l.id === state.lastAppliedId;
+  });
+  if (applied) {
+    map.setView([applied.latitude, applied.longitude], 14);
+    return;
+  }
+  resetMapView();
 }
 
 // A map click pins that point the way a pasted coordinate search does:

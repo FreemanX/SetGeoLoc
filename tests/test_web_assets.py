@@ -129,3 +129,26 @@ def test_app_js_pins_map_clicks_like_pasted_coordinates():
     assert "pinSearchResult(" in on_click
     assert "byId('latitude')" not in js
     assert "byId('longitude')" not in js
+
+
+# Row clicks and the locate control make the map and table interactive.
+# These are string-level checks on the assets; the lived behavior (pan,
+# zoom, popup) is exercised by the main agent's GUI E2E.
+
+def test_table_row_click_zooms_and_opens_popup():
+    js = (WEB_DIR / "app.js").read_text(encoding="utf-8")
+    # The row click must ignore clicks on the Set/Remove buttons.
+    assert "event.target.closest('button')" in js
+    focus = js[js.index("function focusLocation"):]
+    assert "setView([location.latitude, location.longitude], 14)" in focus
+    assert "openPopup()" in focus
+
+
+def test_locate_control_button_on_the_map():
+    js = (WEB_DIR / "app.js").read_text(encoding="utf-8")
+    assert "Locate set location" in js  # title and aria-label
+    assert "position: 'topright'" in js
+    assert "<svg" in js  # inline icon, no image asset
+    # With nothing applied this session the button resets the view.
+    locate = js[js.index("function onLocateClick"):]
+    assert "resetMapView()" in locate
