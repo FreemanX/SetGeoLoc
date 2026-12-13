@@ -1,5 +1,7 @@
-"""Frontend asset checks: Leaflet is bundled locally and app.js parses."""
+"""Frontend asset checks: Leaflet is bundled locally, app.js parses, and
+the coordinate parser behaves as specified."""
 
+import json
 import subprocess
 from pathlib import Path
 
@@ -25,6 +27,55 @@ def test_app_js_parses():
         text=True,
     )
     assert result.returncode == 0, result.stderr
+
+
+def node_eval(script):
+    """Run a node snippet with the web dir as its working directory."""
+    return subprocess.run(
+        ["node", "-e", script],
+        capture_output=True,
+        text=True,
+        cwd=WEB_DIR,
+    )
+
+
+def test_coords_js_parses():
+    result = subprocess.run(
+        ["node", "--check", str(WEB_DIR / "coords.js")],
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 0, result.stderr
+
+
+def test_parse_coordinates_accepts_decimal_pairs():
+    script = (
+        "const {parseCoordinates} = require('./coords.js');\n"
+        "console.log(JSON.stringify(["
+        "parseCoordinates('35.67, 139.65'),"
+        "parseCoordinates(' 35.67 , 139.65 '),"
+        "parseCoordinates('-36.85, 174.76')\n"
+        "]));"
+    )
+    result = node_eval(script)
+    assert result.returncode == 0, result.stderr
+    parsed = json.loads(result.stdout)
+    assert parsed[0] == {"lat": 35.67, "lon": 139.65}
+    assert parsed[1] == {"lat": 35.67, "lon": 139.65}
+    assert parsed[2] == {"lat": -36.85, "lon": 174.76}
+
+
+def test_parse_coordinates_rejects_names_and_single_numbers():
+    script = (
+        "const {parseCoordinates} = require('./coords.js');\n"
+        "console.log(JSON.stringify(["
+        "parseCoordinates('Tokyo'),"
+        "parseCoordinates('35.67')\n"
+        "]));"
+    )
+    result = node_eval(script)
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout) == [None, None]
 
 
 # The tile providers and their attributions are fixed by the brief (free
