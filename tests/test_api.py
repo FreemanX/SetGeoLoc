@@ -29,7 +29,7 @@ class FakeRunner:
 
 
 def make_api(tmp_path, runner=None, tz_lookup=None, city_run=None,
-             fetch_json=None):
+             fetch_json=None, opener=None):
     return Api(
         runner=runner or FakeRunner(),
         store_path=tmp_path / "locations.json",
@@ -37,6 +37,7 @@ def make_api(tmp_path, runner=None, tz_lookup=None, city_run=None,
         now=lambda: datetime(2025, 1, 15, 12, 0, 0, tzinfo=timezone.utc),
         city_run=city_run,
         fetch_json=fetch_json,
+        opener=opener,
     )
 
 
@@ -348,9 +349,87 @@ def test_city_run_status_before_any_run_is_idle(tmp_path):
             "distance_m": 0.0,
             "elapsed_s": 0.0,
             "speed_kmh": None,
+            "following_roads": False,
             "error": None,
         },
     }
+
+
+# The device marker on the map shows the position the app last set;
+# devicectl cannot report a device's active position, so the api's own
+# record is the only source.
+
+def test_device_position_is_null_until_a_location_is_set(tmp_path):
+    api = make_api(tmp_path)
+
+    assert api.device_position() == {"ok": True, "data": None}
+
+
+def test_device_position_reports_the_last_set_location(tmp_path):
+    api = make_api(tmp_path)
+    set_a_location(api, lat="35.6762", lon="139.6503")
+
+    assert api.device_position() == {
+        "ok": True,
+        "data": {"latitude": 35.6762, "longitude": 139.6503},
+    }
+
+
+def test_device_position_is_null_again_after_clearing(tmp_path):
+    api = make_api(tmp_path)
+    set_a_location(api)
+
+    cleared = api.clear_location(UDID)
+
+    assert cleared["ok"] is True
+    assert api.device_position() == {"ok": True, "data": None}
+
+
+# External links open in the system browser so the pywebview never
+# navigates away (there is no back button once it does).
+
+def test_open_external_opens_http_links_through_the_injected_opener(tmp_path):
+    opened = []
+
+    def opener(url):
+        opened.append(url)
+        return True
+
+    api = make_api(tmp_path, opener=opener)
+
+    https = api.open_external("https://example.com/page?x=1")
+    http = api.open_external("http://example.com/")
+
+    assert https == {"ok": True, "data": None}
+    assert http["ok"] is True
+    assert opened == ["https://example.com/page?x=1", "http://example.com/"]
+
+
+def test_open_external_rejects_other_schemes_without_calling_the_opener(tmp_path):
+    opened = []
+    api = make_api(tmp_path, opener=opened.append)
+
+    for url in (
+        "file:///etc/passwd",
+        "javascript:alert(1)",
+        "mailto:someone@example.com",
+        "ftp://example.com/file",
+        "about:blank",
+    ):
+        result = api.open_external(url)
+        assert result["ok"] is False, url
+        assert result["error"], url
+
+    assert opened == []
+
+
+def test_open_external_reports_a_failed_open(tmp_path):
+    api = make_api(tmp_path, opener=lambda url: False)
+
+    result = api.open_external("https://example.com/")
+
+    assert result["ok"] is False
+    assert result["error"]
 
 
 def test_start_city_run_without_a_set_location_fails(tmp_path):
@@ -446,10 +525,19 @@ def test_city_run_with_a_real_player_reports_live_status(tmp_path):
 
 def test_default_city_run_wires_sets_through_the_injected_runner(tmp_path):
     # The default Api (no city_run injected) must route the run's position
-    # sets through devicectl via the injected runner; a dropped runner= seam
-    # here would fire real xcrun from the test suite.
+    # sets through devicectl via the injected runner, and its leg planning
+    # through the injected fetch seam; a dropped runner= or fetch_json=
+    # seam here would fire real xcrun or a real OSRM request from the
+    # test suite.
     runner = FakeRunner()
-    api = make_api(tmp_path, runner=runner)  # city_run=None -> default player
+    osrm_route = {
+        "routes": [
+            {"geometry": {"coordinates": [[139.0, 35.0], [139.001, 35.0005]]}}
+        ]
+    }
+    api = make_api(
+        tmp_path, runner=runner, fetch_json=FakeFetch(payload=osrm_route)
+    )  # city_run=None -> default player
     set_a_location(api)
     set_calls = len(runner.calls)
 

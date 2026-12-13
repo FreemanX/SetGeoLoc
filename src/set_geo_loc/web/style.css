@@ -303,8 +303,8 @@ button.remove.armed {
   display: none;
 }
 
-/* Saved locations: a small neutral dot; the applied one: accent. The
-   colors live in CSS variables so both themes work without JS changes. */
+/* Saved locations: a small neutral dot. The colors live in CSS
+   variables so both themes work without JS changes. */
 
 .map-marker {
   stroke: var(--marker-stroke);
@@ -313,15 +313,9 @@ button.remove.armed {
   stroke-width: 1.5;
 }
 
-.map-marker.applied {
-  stroke: var(--accent);
-  fill: var(--accent);
-  fill-opacity: 0.25;
-  stroke-width: 2.5;
-}
-
 /* One line per layer option: radio and label side by side, so the
-   street/satellite control stays two lines tall. */
+   street/satellite control stays two lines tall. Overrides Leaflet's
+   display:block labels. */
 .leaflet-control-layers label {
   display: flex;
   align-items: center;
@@ -338,6 +332,62 @@ button.remove.armed {
   stroke-width: 2;
   fill: var(--accent);
   fill-opacity: 0.1;
+}
+
+/* The device marker ("iPhone - set by this app"): a solid accent dot
+   with a contrasting ring - clearly not another saved location. */
+
+.map-marker.device {
+  width: 16px;
+  height: 16px;
+  box-sizing: border-box;
+  background: var(--accent);
+  border: 2px solid var(--bg);
+  border-radius: 50%;
+}
+
+/* While the movement simulation runs, a ring pulses around the dot. */
+
+.map-marker.device.pulse::after {
+  content: '';
+  position: absolute;
+  inset: -10px;
+  border-radius: 50%;
+  border: 2px solid var(--accent);
+  animation: device-pulse 1.5s ease-out infinite;
+}
+
+@keyframes device-pulse {
+  from {
+    transform: scale(0.4);
+    opacity: 0.9;
+  }
+  to {
+    transform: scale(1.4);
+    opacity: 0;
+  }
+}
+
+/* The movement simulation trail: a thin dashed accent line. It is
+   cleared when a new run starts or the location is cleared, and stays
+   visible after a stop so the run can be reviewed. */
+
+.device-trail {
+  stroke: var(--accent);
+  stroke-width: 2;
+  stroke-dasharray: 4 4;
+  fill: none;
+  opacity: 0.7;
+}
+
+/* One line per layer option: radio and label side by side, so the
+   street/satellite control stays two lines tall. Overrides Leaflet's
+   display:block labels. */
+.leaflet-control-layers label {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
 }
 
 /* Leaflet theming: tiles are bright, the controls follow the app theme. */

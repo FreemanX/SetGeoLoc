@@ -15,6 +15,9 @@ const state = {
   // The pinned search result or map click waiting to be added:
   // {name (or null), latitude, longitude}.
   searchPin: null,
+  // The position the app last set on the device ({latitude,
+  // longitude} or null); drives the iPhone device marker.
+  devicePosition: null,
 };
 
 function byId(id) {
@@ -518,7 +521,7 @@ function applyLocation(location) {
       }
       state.lastAppliedId = location.id;
       setStatus('Applied "' + location.name + '" to ' + device.name + '.', 'success');
-      return reloadLocations();
+      return reloadLocations().then(refreshDevicePosition);
     });
   });
 }
@@ -537,8 +540,9 @@ function clearSimulatedLocation() {
         return;
       }
       state.lastAppliedId = null;
+      clearDeviceTrail();
       setStatus('Cleared simulated location on ' + device.name + '.', 'success');
-      return reloadLocations();
+      return reloadLocations().then(refreshDevicePosition);
     });
   });
 }
@@ -568,6 +572,12 @@ let searchMarker = null;
 let markerById = {};
 let markersRendered = false;
 let lastRenderedAppliedId = null;
+// The iPhone device marker and its movement-simulation trail. They live
+// outside markerLayer on purpose: the layer is emptied on every store
+// reload, while the device position is session state.
+let deviceMarker = null;
+let deviceTrail = null;
+let deviceTrailPoints = [];
 
 function initMap() {
   if (map) return;
@@ -606,10 +616,12 @@ function renderMarkers() {
 }
 
 function locationMarker(location) {
-  const applied = location.id === state.lastAppliedId;
+  // All saved locations render alike: the device marker is the live
+  // indicator of the applied position now, and the table keeps the
+  // "current" badge.
   const marker = L.circleMarker([location.latitude, location.longitude], {
-    radius: applied ? 8 : 5,
-    className: applied ? 'map-marker applied' : 'map-marker',
+    radius: 5,
+    className: 'map-marker',
   });
   marker.bindPopup(markerPopup(location));
   return marker;
@@ -707,16 +719,15 @@ const LocateControl = L.Control.extend({
   },
 });
 
-// The locate button: jump to the location applied last in this session
-// (the "current" one), or reset the view when nothing was applied.
+// The locate button: jump to the device marker's position (the live
+// position of the simulation, or the location applied last in this
+// session), or reset the view when nothing was set.
 
 function onLocateClick() {
   if (!map) return;
-  const applied = state.locations.find(function (l) {
-    return l.id === state.lastAppliedId;
-  });
-  if (applied) {
-    map.setView([applied.latitude, applied.longitude], 14);
+  const position = state.devicePosition;
+  if (position) {
+    map.setView([position.latitude, position.longitude], 14);
     return;
   }
   resetMapView();
@@ -748,6 +759,97 @@ function toggleMap() {
   if (!collapsed) map.invalidateSize();
 }
 
+// --- device marker and trail -----------------------------------------
+
+// The "iPhone" marker: the position the app last set on the device
+// (backend device_position). Visually distinct from the hollow dots of
+// saved locations: a solid accent dot with a contrasting ring. While a
+// movement simulation runs it pulses, and a dashed trail shows where
+// the run went; the trail stays visible after a stop.
+
+function setDevicePosition(position) {
+  state.devicePosition = position;
+  renderDeviceMarker();
+}
+
+function refreshDevicePosition() {
+  return call('device_position').then(function (result) {
+    if (result.ok) setDevicePosition(result.data);
+  });
+}
+
+function renderDeviceMarker() {
+  if (!map) return;
+  const position = state.devicePosition;
+  if (!position) {
+    if (deviceMarker) {
+      map.removeLayer(deviceMarker);
+      deviceMarker = null;
+    }
+    return;
+  }
+  const latlng = [position.latitude, position.longitude];
+  if (deviceMarker) {
+    deviceMarker.setLatLng(latlng);
+    return;
+  }
+  deviceMarker = L.marker(latlng, {
+    icon: L.divIcon({
+      className: 'map-marker device',
+      iconSize: [16, 16],
+      iconAnchor: [8, 8],
+    }),
+  }).addTo(map);
+  deviceMarker.bindPopup('iPhone - set by this app');
+}
+
+function setDevicePulse(pulse) {
+  if (!deviceMarker || !deviceMarker.getElement) return;
+  const element = deviceMarker.getElement();
+  if (element) element.classList.toggle('pulse', pulse);
+}
+
+function clearDeviceTrail() {
+  if (deviceTrail) {
+    map.removeLayer(deviceTrail);
+    deviceTrail = null;
+  }
+  deviceTrailPoints = [];
+}
+
+function extendDeviceTrail(latlng) {
+  deviceTrailPoints.push(latlng);
+  if (deviceTrail) {
+    deviceTrail.setLatLngs(deviceTrailPoints);
+    return;
+  }
+  deviceTrail = L.polyline(deviceTrailPoints, {
+    className: 'device-trail',
+    interactive: false,
+  }).addTo(map);
+}
+
+// A new run restarts the trail from the run's start position; the
+// device marker pulses while the run is active.
+
+function beginDeviceTrail(current) {
+  clearDeviceTrail();
+  if (!current) return;
+  setDevicePosition({latitude: current.lat, longitude: current.lon});
+  extendDeviceTrail([current.lat, current.lon]);
+  setDevicePulse(true);
+}
+
+// Move the device marker to the run's current position and extend the
+// trail by that point.
+
+function trackDeviceOnStatus(data) {
+  if (!data || !data.current) return;
+  const current = data.current;
+  setDevicePosition({latitude: current.lat, longitude: current.lon});
+  extendDeviceTrail([current.lat, current.lon]);
+}
+
 // --- movement simulation ---------------------------------------------
 
 // The player lives in the backend; the frontend starts and stops it and
@@ -776,6 +878,7 @@ function startCityRun() {
         return;
       }
       state.cityRunRunning = Boolean(result.data.running);
+      if (state.cityRunRunning) beginDeviceTrail(result.data.current);
       updateCityRunLine(result.data);
       updateActionState();
       if (result.data.error) {
@@ -796,7 +899,9 @@ function stopCityRun() {
         return;
       }
       state.cityRunRunning = false;
+      trackDeviceOnStatus(result.data);
       updateCityRunLine(result.data);
+      setDevicePulse(false);
       updateActionState();
       setStatus('Movement simulation stopped.', 'success');
     });
@@ -808,8 +913,10 @@ function pollCityRunStatus() {
   call('city_run_status').then(function (result) {
     if (!result.ok || !state.cityRunRunning) return;
     updateCityRunLine(result.data);
+    trackDeviceOnStatus(result.data);
     if (!result.data.running) {
       state.cityRunRunning = false;
+      setDevicePulse(false);
       updateActionState();
       if (result.data.error) {
         setStatus('Movement simulation stopped: ' + result.data.error, 'error');
@@ -828,9 +935,10 @@ function updateCityRunLine(data) {
   }
   const line = (data.distance_m / 1000).toFixed(2) + ' km, ' +
     fmtElapsed(data.elapsed_s);
+  const mode = data.following_roads ? 'following roads' : 'free movement';
   let text;
   if (data.running) {
-    text = 'Running - ' + line;
+    text = 'Running (' + mode + ') - ' + line;
   } else if (data.error) {
     text = 'Stopped at ' + line + ': ' + data.error;
   } else {
@@ -873,6 +981,25 @@ function localDateTime(shifted) {
   return iso.slice(5, 10) + ' ' + iso.slice(11, 16);
 }
 
+// --- external links --------------------------------------------------
+
+// pywebview has no back button: an in-app navigation (the Leaflet
+// attribution, any future link) would replace the app UI for good. So
+// every click on an http(s) anchor is intercepted on the capture phase
+// (winning over Leaflet's own handlers) and routed to the backend,
+// which validates the scheme and opens the system browser.
+
+function onExternalLinkClick(event) {
+  const target = event.target;
+  if (!target || !target.closest) return;
+  const anchor = target.closest('a');
+  if (!anchor || !anchor.getAttribute) return;
+  const href = anchor.getAttribute('href') || '';
+  if (!/^https?:/i.test(href)) return;
+  event.preventDefault();
+  call('open_external', href);
+}
+
 // --- wiring -----------------------------------------------------------
 
 function onDeviceChange() {
@@ -906,11 +1033,12 @@ function init() {
     });
   });
   document.addEventListener('click', onAnyClick);
+  document.addEventListener('click', onExternalLinkClick, true);
   updateActionState();
   setInterval(tickClocks, 1000);
   setInterval(pollCityRunStatus, 1000);
   setInterval(watchStoreChanges, 2000);
-  refreshDevices().then(reloadLocations);
+  refreshDevices().then(reloadLocations).then(refreshDevicePosition);
 }
 
 // Picks up edits made outside the app (the file was changed by hand or by
