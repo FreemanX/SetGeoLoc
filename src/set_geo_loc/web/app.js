@@ -892,6 +892,7 @@ function init() {
   });
   byId('refresh-devices').addEventListener('click', refreshDevices);
   byId('device-select').addEventListener('change', onDeviceChange);
+  byId('search-form').addEventListener('submit', onSearchSubmit);
   byId('add-form').addEventListener('submit', addLocation);
   byId('clear-location').addEventListener('click', clearSimulatedLocation);
   byId('city-run-start-button').addEventListener('click', startCityRun);

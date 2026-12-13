@@ -169,3 +169,14 @@ def test_app_js_starts_the_run_from_the_backend_position():
     assert "function renderCityRunStart" not in js
     assert "byId('city-run-start')" not in js
     assert "call('start_city_run', device.udid, String(speed))" in js
+
+
+# Bug guard: the search button is a submit button inside #search-form; if
+# the form is not wired, the browser does a default submit (page reload)
+# instead of the place search.
+
+def test_search_form_is_wired_to_on_search_submit():
+    js = (WEB_DIR / "app.js").read_text(encoding="utf-8")
+    assert "function onSearchSubmit" in js
+    wiring = js[js.index("function init()"):]
+    assert "byId('search-form').addEventListener('submit', onSearchSubmit)" in wiring
