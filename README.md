@@ -10,22 +10,29 @@ locations.
 
 - Lists the devices devicectl knows about (physical and simulator); pick one
   from the selector and press Refresh to rescan.
-- Add named locations (name, latitude, longitude); they persist in
-  `locations.json` in the project directory (gitignored).
+- Find a place by name (searched online through Nominatim) or paste
+  coordinates; the result is pinned on the map, the name field is prefilled
+  (a raw coordinate pin keeps what you typed) and one click adds it.
+  Locations persist in `locations.json` in the project directory (gitignored).
 - Apply a location to the selected device or clear the simulation; every
   operation reports success or the devicectl error text.
 - Shows each location's timezone (derived offline from the coordinates via
   timezonefinder) and its current local time.
 - Interactive map above the table (Leaflet, bundled locally, no API keys):
   street and satellite tiles, a marker per saved location with the applied
-  one highlighted, and a click on the map fills the add form's coordinates.
+  one highlighted, and a click on the map pins that point for adding. A
+  locate button jumps to the location applied last (or resets the view),
+  and clicking a table row zooms the map to that location.
 - Click a column header (name, latitude, longitude, timezone) to sort the
   table; the sort survives reloads.
 - The table refreshes itself within a couple of seconds when
   `locations.json` changes on disk.
-- City run: simulate a person running through a city from a saved location
-  at a chosen speed (km/h); the position drifts and turns like city blocks
-  while a status line tracks distance and time.
+- Movement simulation: after applying a location, simulate a person
+  running through the city from that position at a chosen speed (km/h);
+  the position drifts and turns like city blocks while a status line
+  tracks distance and time. It always starts from the location the app
+  last set: devicectl cannot report the device's active position, so set
+  a location first.
 
 ## Run
 
