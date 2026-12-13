@@ -62,10 +62,10 @@ def test_plan_leg_parses_the_route_and_flips_lon_lat_order():
     assert points == [(35.0, 139.0), (35.0004, 139.0005), (35.0009, 139.001)]
 
 
-def test_plan_leg_targets_a_destination_800_to_1500_m_away():
+def test_plan_leg_targets_a_speed_scaled_destination():
     fetch = FakeFetch(payload=OSRM_PAYLOAD)
 
-    routing.plan_leg(35.0, 139.0, random.Random(2), fetch)
+    routing.plan_leg(35.0, 139.0, random.Random(2), fetch, speed_kmh=10.0)
 
     url = fetch.requests[0]["url"]
     assert url.startswith("https://router.project-osrm.org/route/v1/driving/")
@@ -76,8 +76,20 @@ def test_plan_leg_targets_a_destination_800_to_1500_m_away():
     start_lon, start_lat = (float(v) for v in pair[0].split(","))
     dest_lon, dest_lat = (float(v) for v in pair[1].split(","))
     assert (start_lat, start_lon) == (35.0, 139.0)
+    # 10 km/h -> base 1200 m, jitter +/-20% -> 960..1440 m.
     distance = haversine_m((start_lat, start_lon), (dest_lat, dest_lon))
-    assert 800.0 <= distance <= 1500.0
+    assert 960.0 <= distance <= 1440.0
+
+
+def test_leg_distance_scales_with_speed_and_stays_in_bounds():
+    rng = random.Random(7)
+
+    # 5 km/h -> base 600 m: within the jitter band and above the clamp.
+    assert 480.0 <= routing.leg_distance_m(5.0, rng) <= 720.0
+    # 40 km/h -> base 4800 m: within the jitter band, under the clamp.
+    assert 3840.0 <= routing.leg_distance_m(40.0, rng) <= 5000.0
+    # A tiny speed clamps to the floor.
+    assert routing.leg_distance_m(0.1, rng) >= routing.LEG_MIN_M
 
 
 def test_plan_leg_sends_the_app_user_agent():

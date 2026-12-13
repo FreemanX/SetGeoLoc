@@ -303,7 +303,7 @@ def haversine_m(a, b):
 def test_road_leg_positions_distance_and_rollover():
     plan_calls = []
 
-    def planner(latitude, longitude, rng):
+    def planner(latitude, longitude, rng, speed_kmh):
         plan_calls.append((latitude, longitude))
         return [(35.0, 139.0), (35.001, 139.0)]
 
@@ -352,7 +352,7 @@ def test_road_leg_positions_distance_and_rollover():
 def test_failed_planning_falls_back_to_wandering_and_retries():
     plan_calls = []
 
-    def planner(latitude, longitude, rng):
+    def planner(latitude, longitude, rng, speed_kmh):
         plan_calls.append((latitude, longitude))
         return None
 
@@ -381,7 +381,7 @@ def test_failed_planning_falls_back_to_wandering_and_retries():
 def test_a_zero_length_route_is_rejected_like_a_failed_plan():
     # OSRM could snap start and destination to the same road point; a
     # degenerate path must not divide by zero in the interpolation.
-    def planner(latitude, longitude, rng):
+    def planner(latitude, longitude, rng, speed_kmh):
         return [(35.0, 139.0), (35.0, 139.0)]
 
     setter = RecordingSetter()

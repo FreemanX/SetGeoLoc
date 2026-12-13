@@ -75,8 +75,8 @@ class Api:
         self._last_applied = None
         self._city_run = city_run if city_run is not None else CityRun(
             set_position=self._set_simulated_position,
-            plan_leg=lambda lat, lon, rng: routing.plan_leg(
-                lat, lon, rng, self._fetch_json
+            plan_leg=lambda lat, lon, rng, speed: routing.plan_leg(
+                lat, lon, rng, self._fetch_json, speed_kmh=speed
             ),
         )
 

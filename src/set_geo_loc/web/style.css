@@ -370,6 +370,16 @@ button.remove.armed {
   opacity: 0.7;
 }
 
+/* One line per layer option: radio and label side by side, so the
+   street/satellite control stays two lines tall. Overrides Leaflet's
+   display:block labels. */
+.leaflet-control-layers label {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+}
+
 /* Leaflet theming: tiles are bright, the controls follow the app theme. */
 
 .leaflet-container {

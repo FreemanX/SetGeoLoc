@@ -122,10 +122,11 @@ class CityRun:
         self._sleep = sleep
         self._clock = clock
         self._join_timeout = join_timeout
-        # Plans one leg at a time: (latitude, longitude, rng) -> a list of
-        # (lat, lon) points, or None/empty when planning failed. None
-        # disables road following entirely (offline and test use); the
-        # api wires the OSRM planner for the real app.
+        # Plans one leg at a time:
+        # (latitude, longitude, rng, speed_kmh) -> a list of (lat, lon)
+        # points, or None/empty when planning failed. None disables road
+        # following entirely (offline and test use); the api wires the
+        # OSRM planner for the real app.
         self._plan_leg = plan_leg
         self._lock = threading.Lock()
         self._thread = None
@@ -257,9 +258,10 @@ class CityRun:
         """
         with self._lock:
             latitude, longitude = self._lat, self._lon
+            speed = self._speed_kmh
         path = None
         if self._plan_leg is not None:
-            points = self._plan_leg(latitude, longitude, self._rng)
+            points = self._plan_leg(latitude, longitude, self._rng, speed)
             if points:
                 candidate = RoadPath(points)
                 if candidate.total_m > 0.0:

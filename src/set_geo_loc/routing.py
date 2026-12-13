@@ -1,7 +1,8 @@
 """Road-route planning for the movement simulation, via OSRM.
 
 One "leg" is a road route from the current position to a destination
-800-1500 m away on a random bearing. Caveats:
+whose distance scales with the simulation speed (see leg_distance_m).
+Caveats:
 
 - router.project-osrm.org is a free demo server with no SLA; it can be
   slow, rate-limited or unavailable, which is why every failure falls
@@ -24,19 +25,34 @@ from .cityrun import destination_point
 USER_AGENT = "set-geo-loc/0.1 (open-source testing tool)"
 
 OSRM_BASE_URL = "https://router.project-osrm.org/route/v1/driving"
-LEG_MIN_M = 800.0
-LEG_MAX_M = 1500.0
+
+# One leg targets a destination whose straight-line distance scales with
+# the simulation speed: speed_kmh * LEG_METERS_PER_KMH, randomized +/-20%
+# and clamped to a sane range, so a leg lasts a few minutes at any speed
+# (a fast cyclist gets long legs, a walker gets short ones).
+LEG_METERS_PER_KMH = 120.0
+LEG_JITTER = 0.20
+LEG_MIN_M = 300.0
+LEG_MAX_M = 5000.0
 
 
-def plan_leg(latitude, longitude, rng, fetch_json):
+def leg_distance_m(speed_kmh, rng):
+    """Target leg distance for a speed: ~7 minutes of travel, +/-20%."""
+    base = max(0.1, speed_kmh) * LEG_METERS_PER_KMH
+    jitter = rng.uniform(-LEG_JITTER, LEG_JITTER)
+    return max(LEG_MIN_M, min(LEG_MAX_M, base * (1.0 + jitter)))
+
+
+def plan_leg(latitude, longitude, rng, fetch_json, speed_kmh=10.0):
     """Plan one leg of road following from the given position.
 
-    Returns the route as a list of (lat, lon) points, or None when the
-    request fails in any way (network error, HTTP error, malformed
-    response); the caller then wanders for this leg.
+    The destination sits at leg_distance_m(speed_kmh) from the start on
+    a random bearing. Returns the route as a list of (lat, lon) points,
+    or None when the request fails in any way (network error, HTTP error,
+    malformed response); the caller then wanders for this leg.
     """
     bearing = rng.uniform(0.0, 2.0 * math.pi)
-    distance_m = rng.uniform(LEG_MIN_M, LEG_MAX_M)
+    distance_m = leg_distance_m(speed_kmh, rng)
     dest_lat, dest_lon = destination_point(latitude, longitude, bearing, distance_m)
     url = (
         f"{OSRM_BASE_URL}/{longitude:.6f},{latitude:.6f};"
