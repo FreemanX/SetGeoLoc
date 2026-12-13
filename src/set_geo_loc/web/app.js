@@ -729,6 +729,8 @@ function onLocateClick() {
 function onMapClick(event) {
   const lat = Number(event.latlng.lat.toFixed(5));
   const lon = Number(event.latlng.lng.toFixed(5));
+  // Clear stale search results, matching the pasted-coordinate path.
+  clearSearchResults();
   pinSearchResult({ name: null, latitude: lat, longitude: lon }, null);
   setStatus(
     'Pinned ' + fmtCoord(lat) + ', ' + fmtCoord(lon) +

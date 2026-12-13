@@ -180,3 +180,209 @@ def test_search_form_is_wired_to_on_search_submit():
     assert "function onSearchSubmit" in js
     wiring = js[js.index("function init()"):]
     assert "byId('search-form').addEventListener('submit', onSearchSubmit)" in wiring
+
+
+# --- functional app.js tests (node) -----------------------------------
+#
+# app.js runs inside a pywebview page, not as a module, so these tests
+# load it in node through eval with stubbed globals and drive the
+# search-driven add flow end to end: validation, pasted coordinates,
+# the place search, the pin prefill rules and the search UI after an
+# add. The lived GUI behavior (pin rendering, pan/zoom, popups) stays
+# with the main agent's E2E.
+
+
+def run_app_js(statements):
+    """Load app.js in node with stub globals, then run statements inside
+    its scope; statements must print exactly one JSON line to stdout."""
+    script = (
+        "const fs = require('fs');\n"
+        # coords.js exports via module.exports only while window is
+        # undefined, so it must be required BEFORE the window stub.
+        "global.parseCoordinates = require('./coords.js').parseCoordinates;\n"
+        "global.window = {addEventListener: function () {}};\n"
+        # L.Control.extend runs at app.js top level; circleMarker draws pins.
+        "global.L = {Control: {extend: function () { return function () {}; }},\n"
+        "  circleMarker: function () {"
+        " return {addTo: function () { return this; }}; }};\n"
+        "eval(fs.readFileSync('app.js', 'utf8') + " + json.dumps(statements)
+        + ");\n"
+    )
+    result = node_eval(script)
+    assert result.returncode == 0, result.stderr
+    return json.loads(result.stdout)
+
+
+def js_page(overrides=""):
+    """Statements that stub the page around app.js: an element factory,
+    a document stub over a stable element map, and map/markerLayer
+    stubs. Later object keys win, so an override replaces its standard
+    element."""
+    return (
+        "function el(extra) {\n"
+        "  return Object.assign({textContent: '', value: '', className: '',\n"
+        "      classList: {add: function () {}, remove: function () {},\n"
+        "        toggle: function () {}},\n"
+        "      addEventListener: function () {}, setAttribute: function () {},\n"
+        "      appendChild: function () {}}, extra || {});\n"
+        "}\n"
+        "const elements = {\n"
+        "  'search-input': el(), 'search-results': el(), 'name': el(),\n"
+        "  'add-form': el(), 'status': el(), 'location-table': el(),\n"
+        "  'no-locations': el()"
+        + (",\n  " + overrides if overrides else "")
+        + "\n};\n"
+        "var document = {\n"
+        "  getElementById: function (id) { return elements[id] || el(); },\n"
+        "  querySelectorAll: function () { return []; },\n"
+        "  addEventListener: function () {},\n"
+        "  createElement: function () { return el(); },\n"
+        "};\n"
+        "map = {setView: function () {}, removeLayer: function () {}};\n"
+        "markerLayer = {clearLayers: function () {}, "
+        "addLayer: function () {}};\n"
+    )
+
+
+# validateAdd receives the trimmed name (addLocation trims the field
+# before validating), so the whitespace-only name is checked through the
+# add flow: it must be rejected without a backend call.
+
+def test_validate_add_rejects_bad_input_and_accepts_valid_ranges():
+    statements = (
+        js_page("'name': el({value: '   '})")
+        + "state.searchPin = {name: null, latitude: 35.66, "
+        "longitude: 139.74};\n"
+        + "const saved = [];\n"
+        + "window.pywebview = {api: {\n"
+        + "  add_location: function (name, lat, lon) {\n"
+        + "    saved.push([name, lat, lon]);\n"
+        + "    return Promise.resolve({ok: true, data: {id: 'loc-1'}});\n"
+        + "  },\n"
+        + "  list_locations: function () {\n"
+        + "    return Promise.resolve({ok: true, data: []});\n"
+        + "  }}};\n"
+        + "addLocation({preventDefault: function () {}});\n"
+        + "setTimeout(function () {\n"
+        + "  console.log(JSON.stringify({\n"
+        + "    table: [\n"
+        + "      validateAdd('', 35, 139),\n"
+        + "      validateAdd('Home', 91, 139),\n"
+        + "      validateAdd('Home', -90.5, 139),\n"
+        + "      validateAdd('Home', 35, 181),\n"
+        + "      validateAdd('Home', 35, -180.5),\n"
+        + "      validateAdd('Home', -90, 180),\n"
+        + "      validateAdd('Home', 90, -180)],\n"
+        + "    saved: saved,\n"
+        + "    status: byId('status').textContent}));\n"
+        + "}, 0);"
+    )
+    result = run_app_js(statements)
+    table = result["table"]
+    assert table[0]  # a name is required
+    for entry in table[1:3]:
+        assert entry and "Latitude" in entry  # latitude range -90..90
+    for entry in table[3:5]:
+        assert entry and "Longitude" in entry  # longitude range -180..180
+    assert table[5] == "" and table[6] == ""  # the boundaries are valid
+    assert result["saved"] == []  # whitespace-only name: no backend call
+    assert result["status"]  # ...and the user is told why
+
+
+def test_pasted_coordinates_pin_directly_without_a_search():
+    statements = (
+        js_page("'search-input': el({value: ' 35.67 , 139.65 '}), "
+                "'name': el({value: 'previous name'})")
+        + "const searches = [];\n"
+        + "window.pywebview = {api: {search_places: function (query) {\n"
+        + "  searches.push(query);\n"
+        + "  return Promise.resolve({ok: true, data: []});\n"
+        + "}}};\n"
+        + "onSearchSubmit({preventDefault: function () {}});\n"
+        + "setTimeout(function () {\n"
+        + "  console.log(JSON.stringify({\n"
+        + "    pin: state.searchPin,\n"
+        + "    searches: searches,\n"
+        + "    nameValue: byId('name').value}));\n"
+        + "}, 0);"
+    )
+    result = run_app_js(statements)
+    assert result["pin"] == {"name": None, "latitude": 35.67, "longitude": 139.65}
+    assert result["searches"] == []  # coordinate input never reaches Nominatim
+    assert result["nameValue"] == "previous name"  # a raw pin keeps the field
+
+
+def test_place_names_go_to_the_backend_search():
+    statements = (
+        js_page("'search-input': el({value: ' Tokyo Tower '})")
+        + "const searches = [];\n"
+        + "window.pywebview = {api: {search_places: function (query) {\n"
+        + "  searches.push(query);\n"
+        + "  return Promise.resolve({ok: true, data: []});\n"
+        + "}}};\n"
+        + "onSearchSubmit({preventDefault: function () {}});\n"
+        + "setTimeout(function () {\n"
+        + "  console.log(JSON.stringify({\n"
+        + "    searches: searches,\n"
+        + "    statusText: byId('status').textContent}));\n"
+        + "}, 0);"
+    )
+    result = run_app_js(statements)
+    assert result["searches"] == ["Tokyo Tower"]  # the trimmed query, once
+    assert result["statusText"]  # the search reports to the status bar
+
+
+def test_pin_prefills_the_name_only_for_named_results():
+    statements = (
+        js_page("'name': el({value: 'previous name'})")
+        + "pinSearchResult({name: 'Tokyo Tower, Tokyo, Japan',\n"
+        + "  latitude: 35.66, longitude: 139.74}, 14);\n"
+        + "const afterNamedPin = byId('name').value;\n"
+        + "byId('name').value = 'My office';\n"
+        + "pinSearchResult({name: null, latitude: 1.5, longitude: 2.5}, "
+        "null);\n"
+        + "console.log(JSON.stringify("
+        "[afterNamedPin, byId('name').value]));"
+    )
+    result = run_app_js(statements)
+    assert result[0] == "Tokyo Tower, Tokyo, Japan"  # display_name prefills
+    assert result[1] == "My office"  # a raw pin never touches the field
+
+
+def test_successful_add_clears_search_and_hides_the_row_but_keeps_the_name():
+    statements = (
+        js_page("'search-input': el({value: 'Tokyo Tower'}), "
+                "'search-results': el({textContent: 'Tokyo Tower, Tokyo, "
+                "Japan'}), "
+                "'name': el({value: 'Tokyo Tower'})")
+        + "const formClasses = [];\n"
+        + "elements['add-form'] = el({classList: {\n"
+        + "  add: function (cls) { formClasses.push('+' + cls); },\n"
+        + "  remove: function (cls) { formClasses.push('-' + cls); },\n"
+        + "  toggle: function () {}}});\n"
+        + "window.pywebview = {api: {\n"
+        + "  add_location: function () {\n"
+        + "    return Promise.resolve({ok: true, data: {id: 'loc-1'}});\n"
+        + "  },\n"
+        + "  list_locations: function () {\n"
+        + "    return Promise.resolve({ok: true, data: []});\n"
+        + "  }}};\n"
+        + "pinSearchResult({name: 'Tokyo Tower, Tokyo, Japan',\n"
+        + "  latitude: 35.66, longitude: 139.74}, 14);\n"
+        + "// The user shortens the prefilled display name before adding.\n"
+        + "byId('name').value = 'Tokyo Tower';\n"
+        + "addLocation({preventDefault: function () {}});\n"
+        + "setTimeout(function () {\n"
+        + "  console.log(JSON.stringify({\n"
+        + "    searchInput: byId('search-input').value,\n"
+        + "    searchResults: byId('search-results').textContent,\n"
+        + "    nameValue: byId('name').value,\n"
+        + "    formClasses: formClasses}));\n"
+        + "}, 0);"
+    )
+    result = run_app_js(statements)
+    assert result["searchInput"] == ""  # the search input clears after an add
+    assert result["searchResults"] == ""  # so do the listed results
+    assert result["nameValue"] == "Tokyo Tower"  # the name field survives
+    # The add row is revealed by the pin and hidden again by the add.
+    assert result["formClasses"] == ["-hidden", "+hidden"]

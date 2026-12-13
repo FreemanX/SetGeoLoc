@@ -293,6 +293,21 @@ def test_search_places_network_error_returns_readable_failure(tmp_path):
     assert "network is down" in result["error"]
 
 
+def test_search_places_rejects_blank_query_without_fetching(tmp_path):
+    # A blank query must fail locally: sending it to Nominatim would
+    # spend a policy-limited request on input that cannot match.
+    fetch = FakeFetch(payload=[])
+    api = make_api(tmp_path, fetch_json=fetch)
+
+    for blank in ("", "   "):
+        result = api.search_places(blank)
+
+        assert result["ok"] is False
+        assert result["error"]
+
+    assert fetch.requests == []
+
+
 class FakeCityRun:
     """Records calls; status() returns whatever the test arranges."""
 

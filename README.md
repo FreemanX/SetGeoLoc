@@ -12,7 +12,7 @@ locations.
   from the selector and press Refresh to rescan.
 - Find a place by name (searched online through Nominatim) or paste
   coordinates; the result is pinned on the map, the name field is prefilled
-  (a raw coordinate pin keeps what you typed) and one click adds it.
+  (a raw coordinate pin keeps the name field as it was) and one click adds it.
   Locations persist in `locations.json` in the project directory (gitignored).
 - Apply a location to the selected device or clear the simulation; every
   operation reports success or the devicectl error text.
