@@ -242,6 +242,30 @@ button.remove.armed {
   min-width: 0;
 }
 
+/* --- place search ------------------------------------------------------ */
+
+/* One line per result; the full display name stays in the tooltip. */
+
+.search-results {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0 0 8px;
+}
+
+.search-results:empty {
+  display: none;
+}
+
+.search-result {
+  display: block;
+  width: 100%;
+  text-align: left;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 /* --- map panel --------------------------------------------------------- */
 
 /* The right panel is a vertical stack: the map takes about 45% of the
@@ -294,6 +318,17 @@ button.remove.armed {
   fill: var(--accent);
   fill-opacity: 0.25;
   stroke-width: 2.5;
+}
+
+/* The search pin: a dashed ring, distinct from the solid markers of
+   saved locations, so the two are never confused on the map. */
+
+.map-marker.search-pin {
+  stroke: var(--accent);
+  stroke-dasharray: 4 3;
+  stroke-width: 2;
+  fill: var(--accent);
+  fill-opacity: 0.1;
 }
 
 /* Leaflet theming: tiles are bright, the controls follow the app theme. */

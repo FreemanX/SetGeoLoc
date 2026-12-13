@@ -12,6 +12,9 @@ const state = {
   sortKey: null,
   sortAscending: true,
   cityRunRunning: false,
+  // The pinned search result or map click waiting to be added:
+  // {name (or null), latitude, longitude}.
+  searchPin: null,
 };
 
 function byId(id) {
@@ -336,40 +339,145 @@ function reloadLocations() {
   });
 }
 
+// --- place search and add --------------------------------------------
+
+// A query that parses as "lat, lon" pins directly; anything else goes to
+// Nominatim through the backend. Searches run only on an explicit button
+// click (one at a time), per the Nominatim usage policy.
+
+function onSearchSubmit(event) {
+  event.preventDefault();
+  const query = byId('search-input').value.trim();
+  if (!query) {
+    setStatus('Type a place name or coordinates (lat, lon).', 'error');
+    return;
+  }
+  const coords = parseCoordinates(query);
+  if (coords) {
+    clearSearchResults();
+    pinSearchResult({ name: null, latitude: coords.lat, longitude: coords.lon }, 14);
+    setStatus(
+      'Pinned ' + fmtCoord(coords.lat) + ', ' + fmtCoord(coords.lon) +
+        '. Name it and press Add location.',
+      'info'
+    );
+    return;
+  }
+  runBusy(function () {
+    setStatus('Searching...', 'info');
+    return call('search_places', query).then(function (result) {
+      if (!result.ok) {
+        setStatus(result.error, 'error');
+        return;
+      }
+      renderSearchResults(result.data);
+      setStatus(
+        result.data.length
+          ? result.data.length + ' result(s). Pick one to pin it.'
+          : 'No places found. Try another name or paste lat, lon.',
+        'info'
+      );
+    });
+  });
+}
+
+function renderSearchResults(results) {
+  const list = byId('search-results');
+  list.textContent = '';
+  results.slice(0, 5).forEach(function (result) {
+    list.appendChild(searchResultRow(result));
+  });
+}
+
+function searchResultRow(result) {
+  const row = document.createElement('button');
+  row.type = 'button';
+  row.className = 'search-result';
+  // Long display names are truncated with an ellipsis by CSS; the full
+  // name stays available in the tooltip and in the name field on click.
+  row.textContent = result.name;
+  row.title = result.name;
+  row.addEventListener('click', function () {
+    pinSearchResult(result, 14);
+  });
+  return row;
+}
+
+function clearSearchResults() {
+  byId('search-results').textContent = '';
+}
+
+// The search pin on the map: a dashed accent ring, visually distinct
+// from the solid markers of saved locations.
+
+function drawSearchMarker(result) {
+  if (searchMarker) map.removeLayer(searchMarker);
+  searchMarker = L.circleMarker([result.latitude, result.longitude], {
+    radius: 9,
+    className: 'map-marker search-pin',
+  }).addTo(map);
+}
+
+// Drop the search pin on the map and reveal the add row. A zoom of 14
+// pans/zooms to the pin (search results, pasted coordinates); a map click
+// passes null because the point is already under the cursor.
+
+function pinSearchResult(result, zoom) {
+  state.searchPin = result;
+  drawSearchMarker(result);
+  if (zoom != null) map.setView([result.latitude, result.longitude], zoom);
+  // A named result prefills the name; a raw pin keeps the field's value.
+  // The name field is never auto-cleared: the next pin is often a nearby
+  // variant of the same place.
+  if (result.name) byId('name').value = result.name;
+  byId('add-form').classList.remove('hidden');
+}
+
+function clearSearchPin() {
+  if (searchMarker) {
+    map.removeLayer(searchMarker);
+    searchMarker = null;
+  }
+  state.searchPin = null;
+  byId('add-form').classList.add('hidden');
+  clearSearchResults();
+  byId('search-input').value = '';
+}
+
 function addLocation(event) {
   event.preventDefault();
+  const pin = state.searchPin;
+  if (!pin) return;
   const name = byId('name').value.trim();
-  const lat = byId('latitude').value.trim();
-  const lon = byId('longitude').value.trim();
-  const validation = validateInput(name, lat, lon);
+  const validation = validateAdd(name, pin.latitude, pin.longitude);
   if (validation) {
     setStatus(validation, 'error');
     return;
   }
   runBusy(function () {
     setStatus('Saving ' + name + '...', 'info');
-    return call('add_location', name, lat, lon).then(function (result) {
+    return call(
+      'add_location', name, String(pin.latitude), String(pin.longitude)
+    ).then(function (result) {
       if (!result.ok) {
         setStatus(result.error, 'error');
         return;
       }
-      byId('name').value = '';
-      byId('latitude').value = '';
-      byId('longitude').value = '';
+      clearSearchPin();
       setStatus('Saved "' + name + '".', 'success');
       return reloadLocations();
     });
   });
 }
 
-function validateInput(name, lat, lon) {
+// Same rules as the backend store validation, checked before the call.
+
+function validateAdd(name, lat, lon) {
   if (!name) return 'Enter a name.';
-  const latNum = Number(lat);
-  const lonNum = Number(lon);
-  if (!isFinite(latNum) || latNum < -90 || latNum > 90) {
+  if (!isFinite(lat) || lat < -90 || lat > 90) {
     return 'Latitude must be a number between -90 and 90.';
   }
-  if (!isFinite(lonNum) || lonNum < -180 || lonNum > 180) {
+  if (!isFinite(lon) || lon < -180 || lon > 180) {
     return 'Longitude must be a number between -180 and 180.';
   }
   return '';
@@ -448,8 +556,7 @@ const TILE_LAYERS = {
 
 let map = null;
 let markerLayer = null;
-let clickPopup = null;
-let clickPopupTimer = null;
+let searchMarker = null;
 let markersRendered = false;
 let lastRenderedAppliedId = null;
 
@@ -537,25 +644,19 @@ function fitToMarkers() {
   map.fitBounds(bounds, { padding: [30, 30], maxZoom: 12 });
 }
 
-// A map click fills the add form's coordinate fields and shows a transient
-// popup with the same values, so they can be copied; the form is never
-// auto-submitted.
+// A map click pins that point the way a pasted coordinate search does:
+// the add row appears with the coordinate ready to be named. The pin
+// itself marks the point, so no transient popup is needed.
 
 function onMapClick(event) {
-  const lat = event.latlng.lat.toFixed(5);
-  const lon = event.latlng.lng.toFixed(5);
-  byId('latitude').value = lat;
-  byId('longitude').value = lon;
-  if (clickPopup) map.closePopup(clickPopup);
-  clickPopup = L.popup({ closeButton: false })
-    .setLatLng(event.latlng)
-    .setContent(lat + ', ' + lon)
-    .openOn(map);
-  clearTimeout(clickPopupTimer);
-  clickPopupTimer = setTimeout(function () {
-    map.closePopup(clickPopup);
-    clickPopup = null;
-  }, 5000);
+  const lat = Number(event.latlng.lat.toFixed(5));
+  const lon = Number(event.latlng.lng.toFixed(5));
+  pinSearchResult({ name: null, latitude: lat, longitude: lon }, null);
+  setStatus(
+    'Pinned ' + fmtCoord(lat) + ', ' + fmtCoord(lon) +
+      '. Name it and press Add location.',
+    'info'
+  );
 }
 
 function toggleMap() {

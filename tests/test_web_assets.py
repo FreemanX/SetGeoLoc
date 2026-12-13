@@ -98,3 +98,34 @@ def test_app_js_uses_brief_tile_layers():
 def test_leaflet_loads_before_app_js():
     html = (WEB_DIR / "index.html").read_text(encoding="utf-8")
     assert html.index("vendor/leaflet/leaflet.js") < html.index('src="app.js"')
+
+
+# The search-driven add flow: one text input for a place name or pasted
+# coordinates, results listed under it, and an add row that appears only
+# once a point is pinned. The old three-field form is gone for good: a
+# careless revert would crash onMapClick, which writes to #latitude.
+
+def test_index_has_search_panel():
+    html = (WEB_DIR / "index.html").read_text(encoding="utf-8")
+    assert 'id="search-input"' in html
+    assert 'Search a place or paste lat, lon' in html
+    assert 'id="search-results"' in html
+    assert '<form id="add-form" class="hidden">' in html
+    assert 'id="name"' in html
+
+
+def test_index_has_no_three_field_form():
+    html = (WEB_DIR / "index.html").read_text(encoding="utf-8")
+    assert 'id="latitude"' not in html
+    assert 'id="longitude"' not in html
+
+
+def test_app_js_pins_map_clicks_like_pasted_coordinates():
+    js = (WEB_DIR / "app.js").read_text(encoding="utf-8")
+    # A map click must go through pinSearchResult; writing to the old
+    # #latitude/#longitude inputs would throw (they no longer exist).
+    assert "function onMapClick" in js
+    on_click = js[js.index("function onMapClick"):js.index("function toggleMap")]
+    assert "pinSearchResult(" in on_click
+    assert "byId('latitude')" not in js
+    assert "byId('longitude')" not in js

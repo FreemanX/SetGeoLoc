@@ -21,15 +21,20 @@
         <button id="refresh-devices" type="button" class="wide">Refresh</button>
       </section>
 
-      <section class="panel">
-        <h2 class="panel-title">Add a location</h2>
-        <form id="add-form">
+      <section class="panel search-panel">
+        <h2 class="panel-title">Find a place</h2>
+        <form id="search-form">
+          <div class="form-row">
+            <input id="search-input" type="text" placeholder="Search a place or paste lat, lon" autocomplete="off">
+          </div>
+          <div class="form-row">
+            <button id="search-button" type="submit" class="wide">Search</button>
+          </div>
+        </form>
+        <div id="search-results" class="search-results"></div>
+        <form id="add-form" class="hidden">
           <div class="form-row">
             <input id="name" type="text" placeholder="Name (e.g. Tokyo Office)" autocomplete="off">
-          </div>
-          <div class="form-row form-row-pair">
-            <input id="latitude" type="text" placeholder="Latitude (-90 to 90)" autocomplete="off">
-            <input id="longitude" type="text" placeholder="Longitude (-180 to 180)" autocomplete="off">
           </div>
           <div class="form-row">
             <button id="add-button" type="submit" class="primary wide">Add location</button>
@@ -90,6 +95,7 @@
     </section>
   </main>
   <script src="vendor/leaflet/leaflet.js"></script>
+  <script src="coords.js"></script>
   <script src="app.js"></script>
 </body>
 </html>
