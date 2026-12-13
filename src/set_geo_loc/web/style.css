@@ -326,6 +326,35 @@ button.remove.armed {
   justify-content: flex-end;
 }
 
+/* --- city run ---------------------------------------------------------- */
+
+.city-run-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.city-run-panel .field-label {
+  margin-bottom: 0;
+}
+
+.hint {
+  margin: 0;
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+.city-run-status {
+  margin: 0;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-secondary);
+}
+
+.city-run-status.running {
+  color: var(--success);
+}
+
 /* --- footer ------------------------------------------------------------- */
 
 .footer-panel {

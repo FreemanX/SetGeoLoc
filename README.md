@@ -20,6 +20,9 @@ locations.
   table; the sort survives reloads.
 - The table refreshes itself within a couple of seconds when
   `locations.json` changes on disk.
+- City run: simulate a person running through a city from a saved location
+  at a chosen speed (km/h); the position drifts and turns like city blocks
+  while a status line tracks distance and time.
 
 ## Run
 

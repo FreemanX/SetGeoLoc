@@ -1,9 +1,11 @@
 """Tests for the js_api bridge: composition, result shape, error propagation."""
 
+import random
 import subprocess
 from datetime import datetime, timezone
 
 from set_geo_loc.api import Api
+from set_geo_loc.cityrun import CityRun
 
 UDID = "00008110-0123456789ABCDEF"
 
@@ -26,12 +28,13 @@ class FakeRunner:
         return subprocess.CompletedProcess(argv, self.returncode, "", self.stderr)
 
 
-def make_api(tmp_path, runner=None, tz_lookup=None):
+def make_api(tmp_path, runner=None, tz_lookup=None, city_run=None):
     return Api(
         runner=runner or FakeRunner(),
         store_path=tmp_path / "locations.json",
         tz_lookup=tz_lookup or (lambda lat, lon: "Asia/Tokyo"),
         now=lambda: datetime(2025, 1, 15, 12, 0, 0, tzinfo=timezone.utc),
+        city_run=city_run,
     )
 
 
@@ -201,3 +204,168 @@ def test_list_devices_passes_through_devices(tmp_path):
     assert result["ok"] is True
     assert result["data"][0]["udid"] == UDID
     assert result["data"][0]["name"] == "Test iPhone"
+
+
+class FakeCityRun:
+    """Records calls; status() returns whatever the test arranges."""
+
+    def __init__(self):
+        self.calls = []
+        self.status_result = {
+            "running": False,
+            "start": None,
+            "current": None,
+            "distance_m": 0.0,
+            "elapsed_s": 0.0,
+            "speed_kmh": None,
+            "error": None,
+        }
+
+    def start(self, udid, latitude, longitude, speed_kmh):
+        self.calls.append(("start", udid, latitude, longitude, speed_kmh))
+        self.status_result = {**self.status_result, "running": True}
+
+    def stop(self):
+        self.calls.append(("stop",))
+
+    def status(self):
+        return dict(self.status_result)
+
+
+def test_city_run_status_before_any_run_is_idle(tmp_path):
+    api = make_api(tmp_path)
+
+    result = api.city_run_status()
+
+    assert result == {
+        "ok": True,
+        "data": {
+            "running": False,
+            "start": None,
+            "current": None,
+            "distance_m": 0.0,
+            "elapsed_s": 0.0,
+            "speed_kmh": None,
+            "error": None,
+        },
+    }
+
+
+def test_start_city_run_passes_parsed_values_to_the_player(tmp_path):
+    city_run = FakeCityRun()
+    api = make_api(tmp_path, city_run=city_run)
+
+    result = api.start_city_run(UDID, "35.6762", "139.6503", "12.5")
+
+    assert result["ok"] is True
+    assert city_run.calls == [("start", UDID, 35.6762, 139.6503, 12.5)]
+    assert result["data"]["running"] is True
+
+
+def test_start_city_run_rejects_speed_out_of_range(tmp_path):
+    city_run = FakeCityRun()
+    api = make_api(tmp_path, city_run=city_run)
+
+    for bad in ("0", "0.4", "41", "-3"):
+        result = api.start_city_run(UDID, "35", "139", bad)
+        assert result["ok"] is False, bad
+        assert "Speed" in result["error"], bad
+
+    assert city_run.calls == []
+
+
+def test_start_city_run_rejects_bad_coordinates(tmp_path):
+    city_run = FakeCityRun()
+    api = make_api(tmp_path, city_run=city_run)
+
+    too_far = api.start_city_run(UDID, "95", "0", "10")
+    assert too_far["ok"] is False
+    assert "Latitude" in too_far["error"]
+
+    wrapped = api.start_city_run(UDID, "0", "-181", "10")
+    assert wrapped["ok"] is False
+    assert "Longitude" in wrapped["error"]
+
+    not_a_number = api.start_city_run(UDID, "abc", "0", "10")
+    assert not_a_number["ok"] is False
+    assert "number" in not_a_number["error"]
+
+    assert city_run.calls == []
+
+
+def test_stop_city_run_stops_the_player_and_returns_its_status(tmp_path):
+    city_run = FakeCityRun()
+    api = make_api(tmp_path, city_run=city_run)
+
+    result = api.stop_city_run()
+
+    assert result["ok"] is True
+    assert city_run.calls == [("stop",)]
+    assert result["data"] == city_run.status()
+
+
+def test_city_run_with_a_real_player_reports_live_status(tmp_path):
+    calls = []
+    player = CityRun(
+        set_position=lambda udid, lat, lon: calls.append((udid, lat, lon)),
+        rng=random.Random(9),
+        sleep=lambda seconds: None,
+        clock=lambda: 0.0,
+    )
+    api = make_api(tmp_path, city_run=player)
+
+    started = api.start_city_run(UDID, "35.0", "139.0", "10")
+    assert started["ok"] is True
+    assert started["data"]["running"] is True
+    assert started["data"]["start"] == {"lat": 35.0, "lon": 139.0}
+
+    stopped = api.stop_city_run()
+    assert stopped["ok"] is True
+    assert stopped["data"]["running"] is False
+    assert stopped["data"]["error"] is None
+    assert calls[0] == (UDID, 35.0, 139.0)
+
+
+def test_default_city_run_wires_sets_through_the_injected_runner(tmp_path):
+    # The default Api (no city_run injected) must route the run's position
+    # sets through devicectl via the injected runner; a dropped runner= seam
+    # here would fire real xcrun from the test suite.
+    runner = FakeRunner()
+    api = make_api(tmp_path, runner=runner)  # city_run=None -> default player
+
+    started = api.start_city_run(UDID, "35.0", "139.0", "10")
+    assert started["ok"] is True
+
+    stopped = api.stop_city_run()
+    assert stopped["ok"] is True
+    assert stopped["data"]["running"] is False
+
+    # stop() joins the thread, so the initial set has executed by now.
+    # The default player sleeps one real STEP_SECONDS (3 s); that is the
+    # only real-sleep test. Do not assert the call count: a stalled machine
+    # could allow a second step before the stop flag is seen.
+    assert runner.calls
+    argv = runner.calls[0]
+    assert argv[:6] == [
+        "xcrun", "devicectl", "device", "simulate", "location", "coordinate",
+    ]
+    assert argv[argv.index("--device") + 1] == UDID
+    assert "--latitude=35.000000" in argv
+    assert "--longitude=139.000000" in argv
+
+
+def test_start_city_run_accepts_speed_at_the_range_boundaries(tmp_path):
+    # The range is inclusive: 0.5 and 40 km/h are valid speeds. Only the
+    # rejections are covered elsewhere; an exclusive-bound off-by-one in
+    # the validation would silently reject real running speeds.
+    city_run = FakeCityRun()
+    api = make_api(tmp_path, city_run=city_run)
+
+    for edge in ("0.5", "40"):
+        result = api.start_city_run(UDID, "35", "139", edge)
+        assert result["ok"] is True, edge
+
+    assert city_run.calls == [
+        ("start", UDID, 35.0, 139.0, 0.5),
+        ("start", UDID, 35.0, 139.0, 40.0),
+    ]
