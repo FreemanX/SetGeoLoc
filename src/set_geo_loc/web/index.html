@@ -1,0 +1,72 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>set-geo-loc</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <main>
+    <aside class="sidebar">
+      <header>
+        <img src="logo.svg" class="logo" alt="set-geo-loc">
+        <p class="subtitle">Simulate iPhone GPS locations with devicectl</p>
+      </header>
+
+      <section class="panel device-panel">
+        <label class="field-label" for="device-select">Device</label>
+        <select id="device-select"></select>
+        <button id="refresh-devices" type="button" class="wide">Refresh</button>
+      </section>
+
+      <section class="panel">
+        <h2 class="panel-title">Add a location</h2>
+        <form id="add-form">
+          <div class="form-row">
+            <input id="name" type="text" placeholder="Name (e.g. Tokyo Office)" autocomplete="off">
+          </div>
+          <div class="form-row form-row-pair">
+            <input id="latitude" type="text" placeholder="Latitude (-90 to 90)" autocomplete="off">
+            <input id="longitude" type="text" placeholder="Longitude (-180 to 180)" autocomplete="off">
+          </div>
+          <div class="form-row">
+            <button id="add-button" type="submit" class="primary wide">Add location</button>
+          </div>
+        </form>
+      </section>
+
+      <section class="panel footer-panel">
+        <button id="clear-location" type="button" class="danger wide" data-needs-device="true">Clear simulated location</button>
+        <p class="footer-note">
+          The "current" badge marks the location applied in this session;
+          devicectl cannot report the active simulation after a restart.
+        </p>
+      </section>
+
+      <div id="status" class="status" role="status"></div>
+    </aside>
+
+    <section class="table-panel">
+      <h2 class="panel-title">Saved locations</h2>
+      <div class="table-scroll">
+        <table class="location-table">
+          <thead>
+            <tr>
+              <th class="col-name"><button type="button" class="sort-header" data-sort="name">Name</button></th>
+              <th class="col-coord"><button type="button" class="sort-header" data-sort="latitude">Latitude</button></th>
+              <th class="col-coord"><button type="button" class="sort-header" data-sort="longitude">Longitude</button></th>
+              <th class="col-tz"><button type="button" class="sort-header" data-sort="timezone">Timezone</button></th>
+              <th class="col-clock">Local time</th>
+              <th class="col-actions"></th>
+            </tr>
+          </thead>
+          <tbody id="location-table"></tbody>
+        </table>
+      </div>
+      <p id="no-locations" class="empty hidden">No saved locations yet. Add one on the left.</p>
+    </section>
+  </main>
+  <script src="app.js"></script>
+</body>
+</html>

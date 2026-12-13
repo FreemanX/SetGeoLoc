@@ -1,0 +1,110 @@
+"""Saved locations, persisted as JSON in the project directory.
+
+Records are plain dicts: {"id", "name", "latitude", "longitude"}.
+"""
+
+import json
+import math
+import threading
+import uuid
+from pathlib import Path
+
+# src/set_geo_loc/store.py -> project root. Holds while the package is
+# installed editable (uv's default); a regular install would land this in
+# site-packages and the path must be revisited then.
+PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
+DEFAULT_PATH = PROJECT_ROOT / "locations.json"
+
+LATITUDE_MIN, LATITUDE_MAX = -90.0, 90.0
+LONGITUDE_MIN, LONGITUDE_MAX = -180.0, 180.0
+
+
+class StoreError(ValueError):
+    """A location record is invalid, unknown, or the store file is unreadable."""
+
+
+def _validate(name, latitude, longitude):
+    if not isinstance(name, str) or not name.strip():
+        raise StoreError("Name must not be empty.")
+    if isinstance(latitude, bool) or isinstance(longitude, bool):
+        raise StoreError("Latitude and longitude must be numbers.")
+    if not isinstance(latitude, (int, float)) or not isinstance(longitude, (int, float)):
+        raise StoreError("Latitude and longitude must be numbers.")
+    if not math.isfinite(latitude) or not math.isfinite(longitude):
+        raise StoreError("Latitude and longitude must be finite numbers.")
+    if not LATITUDE_MIN <= latitude <= LATITUDE_MAX:
+        raise StoreError(f"Latitude must be between {LATITUDE_MIN} and {LATITUDE_MAX}.")
+    if not LONGITUDE_MIN <= longitude <= LONGITUDE_MAX:
+        raise StoreError(f"Longitude must be between {LONGITUDE_MIN} and {LONGITUDE_MAX}.")
+
+
+class LocationStore:
+    """Add, remove and list saved locations, persisted to a JSON file."""
+
+    def __init__(self, path=DEFAULT_PATH):
+        self._path = Path(path)
+        # Serializes read-modify-write so two writers cannot clobber each
+        # other's edits. Covers threads of one process only; two processes
+        # still race, so edit the file while the app is closed.
+        self._lock = threading.Lock()
+
+    def list(self):
+        """Return all saved locations in insertion order."""
+        return self._load()
+
+    def add(self, name, latitude, longitude):
+        """Validate and save a new location; return the stored record."""
+        _validate(name, latitude, longitude)
+        record = {
+            "id": uuid.uuid4().hex,
+            "name": name.strip(),
+            "latitude": float(latitude),
+            "longitude": float(longitude),
+        }
+        with self._lock:
+            records = self._load()
+            records.append(record)
+            self._save(records)
+        return record
+
+    def remove(self, location_id):
+        """Delete the location with the given id; raise StoreError if absent."""
+        with self._lock:
+            records = self._load()
+            remaining = [r for r in records if r["id"] != location_id]
+            if len(remaining) == len(records):
+                raise StoreError(f"Location {location_id!r} not found.")
+            self._save(remaining)
+
+    def change_token(self):
+        """A value that changes whenever the file content changes.
+
+        Lets a caller poll for external edits without re-reading the file.
+        """
+        try:
+            stat = self._path.stat()
+        except FileNotFoundError:
+            return "missing"
+        except OSError as exc:
+            raise StoreError(f"Could not read saved locations: {exc}") from exc
+        return f"{stat.st_mtime_ns}:{stat.st_size}"
+
+    def _load(self):
+        if not self._path.exists():
+            return []
+        try:
+            records = json.loads(self._path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            raise StoreError(f"Could not read saved locations: {exc}") from exc
+        if not isinstance(records, list):
+            raise StoreError("Saved locations file is malformed.")
+        return records
+
+    def _save(self, records):
+        try:
+            self._path.parent.mkdir(parents=True, exist_ok=True)
+            self._path.write_text(
+                json.dumps(records, indent=2), encoding="utf-8"
+            )
+        except OSError as exc:
+            raise StoreError(f"Could not save locations: {exc}") from exc
