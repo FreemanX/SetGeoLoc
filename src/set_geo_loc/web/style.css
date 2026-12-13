@@ -320,6 +320,15 @@ button.remove.armed {
   stroke-width: 2.5;
 }
 
+/* One line per layer option: radio and label side by side, so the
+   street/satellite control stays two lines tall. */
+.leaflet-control-layers label {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+}
+
 /* The search pin: a dashed ring, distinct from the solid markers of
    saved locations, so the two are never confused on the map. */
 

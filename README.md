@@ -30,8 +30,8 @@ locations.
 - Movement simulation: after applying a location, simulate a person
   running through the city from that position at a chosen speed (km/h);
   the position drifts and turns like city blocks while a status line
-  tracks distance and time. It always starts from the location the app
-  last set: devicectl cannot report the device's active position, so set
+  tracks distance and time. It starts from the location the app last
+  set: devicectl cannot report the device's active position, so set
   a location first.
 
 ## Run
