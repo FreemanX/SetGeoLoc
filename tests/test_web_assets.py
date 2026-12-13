@@ -152,3 +152,20 @@ def test_locate_control_button_on_the_map():
     # With nothing applied this session the button resets the view.
     locate = js[js.index("function onLocateClick"):]
     assert "resetMapView()" in locate
+
+
+# The movement simulation panel: no start-from picker. The run always
+# starts from the position the app last set, so the frontend passes only
+# the device and the speed; the position comes from the backend.
+
+def test_movement_simulation_panel_has_no_start_picker():
+    html = (WEB_DIR / "index.html").read_text(encoding="utf-8")
+    assert "Movement simulation" in html
+    assert 'id="city-run-start"' not in html
+
+
+def test_app_js_starts_the_run_from_the_backend_position():
+    js = (WEB_DIR / "app.js").read_text(encoding="utf-8")
+    assert "function renderCityRunStart" not in js
+    assert "byId('city-run-start')" not in js
+    assert "call('start_city_run', device.udid, String(speed))" in js

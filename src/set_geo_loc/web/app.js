@@ -62,9 +62,7 @@ function updateActionState() {
     if (btn.dataset.viewOnly === 'true') return;
     const needsDevice = btn.dataset.needsDevice === 'true';
     let disabled = (needsDevice && !deviceChosen) || state.busy;
-    if (btn.id === 'city-run-start-button') {
-      disabled = disabled || !state.locations.length;
-    } else if (btn.id === 'city-run-stop-button') {
+    if (btn.id === 'city-run-stop-button') {
       disabled = disabled || !state.cityRunRunning;
     }
     btn.disabled = disabled;
@@ -342,7 +340,6 @@ function reloadLocations() {
     renderLocations();
     renderMarkers();
 
-    renderCityRunStart();
     updateActionState();
     tickClocks();
   });
@@ -749,53 +746,17 @@ function toggleMap() {
   if (!collapsed) map.invalidateSize();
 }
 
-// --- city run ---------------------------------------------------------
+// --- movement simulation ---------------------------------------------
 
 // The player lives in the backend; the frontend starts and stops it and
-// polls the status once a second while a run is active.
-
-function renderCityRunStart() {
-  const select = byId('city-run-start');
-  // Capture the selection before the options are wiped, so a store
-  // reload does not snap the picker back to the default location.
-  const previous = select.value;
-  select.textContent = '';
-  if (!state.locations.length) {
-    const option = document.createElement('option');
-    option.value = '';
-    option.textContent = 'No saved locations';
-    select.appendChild(option);
-    select.disabled = true;
-    return;
-  }
-  select.disabled = false;
-  state.locations.forEach(function (location) {
-    const option = document.createElement('option');
-    option.value = location.id;
-    option.textContent = location.name;
-    select.appendChild(option);
-  });
-  const stillThere = function (id) {
-    return state.locations.some(function (l) { return l.id === id; });
-  };
-  // Default: the location marked "current" in this session, else first.
-  const preferred = state.lastAppliedId && stillThere(state.lastAppliedId)
-    ? state.lastAppliedId
-    : state.locations[0].id;
-  select.value = previous && stillThere(previous) ? previous : preferred;
-}
+// polls the status once a second while a run is active. There is no
+// start-from picker: the run always starts from the position the app
+// last set, which only the backend knows.
 
 function startCityRun() {
   const device = selectedDevice();
   if (!device) {
     setStatus('Select a device first.', 'error');
-    return;
-  }
-  const location = state.locations.find(function (l) {
-    return l.id === byId('city-run-start').value;
-  });
-  if (!location) {
-    setStatus('Pick a saved location to start from.', 'error');
     return;
   }
   const speed = Number(byId('city-run-speed').value);
@@ -804,12 +765,11 @@ function startCityRun() {
     return;
   }
   runBusy(function () {
-    setStatus('Starting city run from "' + location.name + '"...', 'info');
-    return call(
-      'start_city_run', device.udid,
-      String(location.latitude), String(location.longitude), String(speed)
-    ).then(function (result) {
+    setStatus('Starting movement simulation on ' + device.name + '...', 'info');
+    return call('start_city_run', device.udid, String(speed)).then(function (result) {
       if (!result.ok) {
+        // Includes "no location set on the device": the simulation can
+        // only start from a position the app set itself.
         setStatus(result.error, 'error');
         return;
       }
@@ -817,9 +777,9 @@ function startCityRun() {
       updateCityRunLine(result.data);
       updateActionState();
       if (result.data.error) {
-        setStatus('City run failed: ' + result.data.error, 'error');
+        setStatus('Movement simulation failed: ' + result.data.error, 'error');
       } else {
-        setStatus('City run started from "' + location.name + '".', 'success');
+        setStatus('Movement simulation started on ' + device.name + '.', 'success');
       }
     });
   });
@@ -827,7 +787,7 @@ function startCityRun() {
 
 function stopCityRun() {
   runBusy(function () {
-    setStatus('Stopping city run...', 'info');
+    setStatus('Stopping movement simulation...', 'info');
     return call('stop_city_run').then(function (result) {
       if (!result.ok) {
         setStatus(result.error, 'error');
@@ -836,7 +796,7 @@ function stopCityRun() {
       state.cityRunRunning = false;
       updateCityRunLine(result.data);
       updateActionState();
-      setStatus('City run stopped.', 'success');
+      setStatus('Movement simulation stopped.', 'success');
     });
   });
 }
@@ -850,9 +810,9 @@ function pollCityRunStatus() {
       state.cityRunRunning = false;
       updateActionState();
       if (result.data.error) {
-        setStatus('City run stopped: ' + result.data.error, 'error');
+        setStatus('Movement simulation stopped: ' + result.data.error, 'error');
       } else {
-        setStatus('City run ended.', 'info');
+        setStatus('Movement simulation ended.', 'info');
       }
     }
   });
