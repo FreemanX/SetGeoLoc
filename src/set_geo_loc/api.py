@@ -13,7 +13,7 @@ import webbrowser
 
 from . import devicectl, routing, timezones
 from .cityrun import SPEED_MAX_KMH, SPEED_MIN_KMH, CityRun
-from .store import LocationStore, StoreError
+from .store import LocationStore, StoreError, validate_coordinates
 
 
 def _ok(data=None):
@@ -117,6 +117,20 @@ class Api:
             )
             self._last_applied = (record["latitude"], record["longitude"])
             return _ok({"name": record["name"]})
+        except Exception as exc:
+            return _fail(exc)
+
+    def set_coordinates(self, udid, latitude, longitude):
+        """Send a raw point - a map click or a search pick - to the device."""
+        try:
+            lat = _to_float(latitude, "Latitude")
+            lon = _to_float(longitude, "Longitude")
+            validate_coordinates(lat, lon)
+            devicectl.set_location(
+                udid, lat, lon, runner=self._runner
+            )
+            self._last_applied = (lat, lon)
+            return _ok()
         except Exception as exc:
             return _fail(exc)
 

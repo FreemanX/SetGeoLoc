@@ -453,6 +453,46 @@ function clearSearchPin() {
   byId('search-input').value = '';
 }
 
+// Go to sends the point the search panel currently represents to the
+// device without saving it: the pinned point (map click or picked search
+// result), or the coordinate text typed in the field.
+function goTo() {
+  const device = selectedDevice();
+  if (!device) {
+    setStatus('Select a device first.', 'error');
+    return;
+  }
+  let target = state.searchPin;
+  if (!target) {
+    const parsed = parseCoordinates(byId('search-input').value);
+    if (parsed) target = {latitude: parsed.lat, longitude: parsed.lon};
+  }
+  if (!target) {
+    setStatus(
+      'Click the map, search a place, or paste coordinates first.',
+      'error'
+    );
+    return;
+  }
+  runBusy(function () {
+    setStatus('Sending point to ' + device.name + '...', 'info');
+    return call(
+      'set_coordinates', device.udid,
+      String(target.latitude), String(target.longitude)
+    ).then(function (result) {
+      if (!result.ok) {
+        setStatus(result.error, 'error');
+        return;
+      }
+      // A transient point belongs to no saved location, so the table's
+      // current badge must not mark any row.
+      state.lastAppliedId = null;
+      setStatus('Sent point to ' + device.name + '.', 'success');
+      return refreshDevicePosition();
+    });
+  });
+}
+
 function addLocation(event) {
   event.preventDefault();
   const pin = state.searchPin;
@@ -1047,6 +1087,7 @@ function init() {
   byId('refresh-devices').addEventListener('click', refreshDevices);
   byId('device-select').addEventListener('change', onDeviceChange);
   byId('search-form').addEventListener('submit', onSearchSubmit);
+  byId('go-to-button').addEventListener('click', goTo);
   byId('add-form').addEventListener('submit', addLocation);
   byId('clear-location').addEventListener('click', clearSimulatedLocation);
   byId('city-run-start-button').addEventListener('click', startCityRun);

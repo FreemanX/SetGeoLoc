@@ -23,9 +23,8 @@ class StoreError(ValueError):
     """A location record is invalid, unknown, or the store file is unreadable."""
 
 
-def _validate(name, latitude, longitude):
-    if not isinstance(name, str) or not name.strip():
-        raise StoreError("Name must not be empty.")
+def validate_coordinates(latitude, longitude):
+    """Raise StoreError unless both values are finite lat/lon numbers."""
     if isinstance(latitude, bool) or isinstance(longitude, bool):
         raise StoreError("Latitude and longitude must be numbers.")
     if not isinstance(latitude, (int, float)) or not isinstance(longitude, (int, float)):
@@ -36,6 +35,12 @@ def _validate(name, latitude, longitude):
         raise StoreError(f"Latitude must be between {LATITUDE_MIN} and {LATITUDE_MAX}.")
     if not LONGITUDE_MIN <= longitude <= LONGITUDE_MAX:
         raise StoreError(f"Longitude must be between {LONGITUDE_MIN} and {LONGITUDE_MAX}.")
+
+
+def _validate(name, latitude, longitude):
+    if not isinstance(name, str) or not name.strip():
+        raise StoreError("Name must not be empty.")
+    validate_coordinates(latitude, longitude)
 
 
 class LocationStore:

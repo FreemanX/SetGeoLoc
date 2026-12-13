@@ -254,6 +254,11 @@ button.remove.armed {
   min-width: 0;
 }
 
+.form-row-pair button {
+  flex: 1;
+  min-width: 0;
+}
+
 /* --- place search ------------------------------------------------------ */
 
 /* One line per result; the full display name stays in the tooltip. */

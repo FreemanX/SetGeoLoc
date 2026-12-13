@@ -578,3 +578,28 @@ def test_start_city_run_accepts_speed_at_the_range_boundaries(tmp_path):
         ("start", UDID, 35.0, 139.0, 0.5),
         ("start", UDID, 35.0, 139.0, 40.0),
     ]
+
+
+def test_set_coordinates_sends_the_raw_point_and_marks_it_applied(tmp_path):
+    runner = FakeRunner()
+    api = make_api(tmp_path, runner=runner)
+
+    result = api.set_coordinates(UDID, "35.68", "139.76")
+
+    assert result["ok"] is True
+    argv = runner.calls[-1]
+    assert "--latitude=35.680000" in argv
+    assert "--longitude=139.760000" in argv
+    assert api.device_position()["data"] == {
+        "latitude": 35.68, "longitude": 139.76,
+    }
+
+
+def test_set_coordinates_rejects_bad_numbers_without_running_devicectl(tmp_path):
+    runner = FakeRunner()
+    api = make_api(tmp_path, runner=runner)
+
+    assert api.set_coordinates(UDID, "91", "0")["ok"] is False
+    assert api.set_coordinates(UDID, "abc", "0")["ok"] is False
+
+    assert runner.calls == []

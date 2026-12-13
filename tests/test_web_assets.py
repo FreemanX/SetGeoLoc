@@ -112,6 +112,7 @@ def test_index_has_search_panel():
     assert 'id="search-results"' in html
     assert '<form id="add-form" class="hidden">' in html
     assert 'id="name"' in html
+    assert 'id="go-to-button"' in html
 
 
 def test_index_has_no_three_field_form():
@@ -611,3 +612,66 @@ def test_poll_follows_the_dot_until_a_drag_or_the_stop():
     assert result["afterDrag"] == [[35.0, 139.0]]
     # The stop poll re-centers once, then follow mode is off.
     assert result["followAfterStop"] is False
+
+
+# The Go to button: sends the panel's current point - the pinned point or
+# typed coordinates - to the device without saving a location.
+
+GO_TO_STUBS = (
+    "state.devices = [{name: 'test device', udid: 'u'}];\n"
+    "state.selectedUdid = 'u';\n"
+    "const sent = [];\n"
+    "window.pywebview = {api: {\n"
+    "  set_coordinates: function () {\n"
+    "    sent.push(Array.prototype.slice.call(arguments));\n"
+    "    return Promise.resolve({ok: true});\n"
+    "  },\n"
+    "  device_position: function () {\n"
+    "    return Promise.resolve({ok: true, data: null});\n"
+    "  }}};\n"
+)
+
+
+def test_go_to_sends_the_pinned_point_to_the_device():
+    statements = (
+        js_page()
+        + GO_TO_STUBS
+        + "state.searchPin = {latitude: 35.5, longitude: 139.5};\n"
+        + "goTo();\n"
+        + "setTimeout(function () {\n"
+        + "  console.log(JSON.stringify({\n"
+        + "    sent: sent, status: byId('status').textContent}));\n"
+        + "}, 0);"
+    )
+    result = run_app_js(statements)
+    assert result["sent"] == [["u", "35.5", "139.5"]]
+    assert result["status"] == "Sent point to test device."
+
+
+def test_go_to_falls_back_to_typed_coordinates():
+    statements = (
+        js_page()
+        + GO_TO_STUBS
+        + "byId('search-input').value = '35.68, 139.76';\n"
+        + "goTo();\n"
+        + "setTimeout(function () {\n"
+        + "  console.log(JSON.stringify({sent: sent}));\n"
+        + "}, 0);"
+    )
+    result = run_app_js(statements)
+    assert result["sent"] == [["u", "35.68", "139.76"]]
+
+
+def test_go_to_without_a_point_asks_for_one():
+    statements = (
+        js_page()
+        + GO_TO_STUBS
+        + "goTo();\n"
+        + "setTimeout(function () {\n"
+        + "  console.log(JSON.stringify({\n"
+        + "    sent: sent, status: byId('status').textContent}));\n"
+        + "}, 0);"
+    )
+    result = run_app_js(statements)
+    assert result["sent"] == []
+    assert "Click the map" in result["status"]
