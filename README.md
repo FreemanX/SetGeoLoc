@@ -51,20 +51,21 @@ locations.
 ## Requirements
 
 - Xcode installed on the Mac: the app drives `xcrun devicectl` from it.
+- `uv` installed on the Mac: the release bundle syncs its Python
+  environment with it on first launch.
 - The iPhone must have Developer Mode on (Settings > Privacy & Security >
   Developer Mode) and be trusted by the Mac.
 
 ## Run
 
-    open macos/SetGeoLoc.app
+Download the release zip from GitHub Releases, unzip it anywhere and
+double-click `SetGeoLoc.app`; the first launch syncs the environment with
+`uv`, and the app shows its name and icon in the Dock.
 
-The app bundle shows the app name and icon in the Dock. Alternatively:
-
-    uv run set-geo-loc
-
-The first run needs the environment set up:
+For development, run from a checkout:
 
     uv sync
+    uv run set-geo-loc
 
 ## Notes
 
