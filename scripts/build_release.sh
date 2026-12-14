@@ -19,6 +19,7 @@ find "$STAGE" -name '__pycache__' -type d -exec rm -rf {} +
 APP="$STAGE/SetGeoLoc.app"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp packaging/Info.plist "$APP/Contents/Info.plist"
+/usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $VERSION" "$APP/Contents/Info.plist"
 cp packaging/SetGeoLoc "$APP/Contents/MacOS/SetGeoLoc"
 cp packaging/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
 chmod +x "$APP/Contents/MacOS/SetGeoLoc"

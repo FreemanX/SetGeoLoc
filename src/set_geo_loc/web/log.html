@@ -75,10 +75,16 @@
   function load() {
     window.pywebview.api.get_log_text().then(function (result) {
       render(result.ok ? result.data.text : (result.error || 'no log'));
+    }).catch(function (err) {
+      render('could not load log: ' + ((err && err.message) || err));
     });
   }
   document.getElementById('refresh').addEventListener('click', load);
-  window.addEventListener('pywebviewready', load);
+  if (window.pywebview && window.pywebview.api) {
+    load();
+  } else {
+    window.addEventListener('pywebviewready', load);
+  }
 </script>
 </body>
 </html>

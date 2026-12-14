@@ -1284,3 +1284,57 @@ def test_open_row_menu_clamps_to_viewport_when_near_bottom():
     result = run_app_js(statements)
     # 360 - 4 - 70 = 286px (flipped above the anchor instead of clipping below 400px).
     assert result == {"top": "286px", "left": "520px"}
+
+
+def test_log_page_loads_immediately_if_bridge_already_ready():
+    script = (
+        (WEB_DIR / "log.html")
+        .read_text(encoding="utf-8")
+        .split("<script>")[1]
+        .split("</script>")[0]
+    )
+    node = (
+        "const rows = [];\n"
+        "const logEl = {textContent: '',\n"
+        "  appendChild: function (n) { rows.push(n.textContent); },\n"
+        "  addEventListener: function () {}};\n"
+        "global.window = {\n"
+        "  pywebview: {api: {get_log_text: function () {\n"
+        "    return Promise.resolve({ok: true, data: {text: 'hello log'}});\n"
+        "  }}},\n"
+        "  addEventListener: function () {}\n"
+        "};\n"
+        "global.document = {\n"
+        "  getElementById: function () { return logEl; },\n"
+        "  createElement: function () { return {className: '', textContent: ''}; }\n"
+        "};\n"
+        + script
+        + "\nsetTimeout(function () { console.log(JSON.stringify(rows)); }, 0);"
+    )
+    result = node_eval(node)
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout) == ["hello log"]
+
+
+def test_collapsed_map_defers_set_view_until_expanded():
+    statements = (
+        js_page(
+            "'map-panel': el({classList: {toggle: function () {\n"
+            "  this._c = !this._c; return this._c;\n"
+            "}, contains: function () { return this._c; }, _c: true}}),\n"
+            "'map-toggle': el()"
+        )
+        + "const calls = [];\n"
+        + "map = {\n"
+        + "  setView: function (ll, z) { calls.push(['setView', ll, z]); },\n"
+        + "  invalidateSize: function () { calls.push(['invalidate']); },\n"
+        + "  removeLayer: function () {}\n"
+        + "};\n"
+        + "setMapView([35.0, 139.0], 16);\n"
+        + "const whileCollapsed = calls.slice();\n"
+        + "toggleMap();\n"
+        + "console.log(JSON.stringify({whileCollapsed: whileCollapsed, afterOpen: calls}));"
+    )
+    result = run_app_js(statements)
+    assert result["whileCollapsed"] == []
+    assert result["afterOpen"] == [["invalidate"], ["setView", [35.0, 139.0], 16]]

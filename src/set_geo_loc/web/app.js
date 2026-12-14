@@ -665,7 +665,7 @@ function goTo() {
         fmtCoord(target.longitude) + ' to ' + device.name + '.',
         'success'
       );
-      map.setView([target.latitude, target.longitude], DEVICE_ZOOM);
+      setMapView([target.latitude, target.longitude], DEVICE_ZOOM);
       return refreshDevicePosition();
     });
   });
@@ -746,7 +746,7 @@ function applyLocation(location) {
         fmtCoord(location.longitude) + ' to ' + device.name + '.',
         'success'
       );
-      map.setView([location.latitude, location.longitude], DEVICE_ZOOM);
+      setMapView([location.latitude, location.longitude], DEVICE_ZOOM);
       return reloadLocations().then(refreshDevicePosition);
     });
   });
@@ -799,6 +799,25 @@ const DEVICE_ZOOM = 16;
 // True while a movement simulation should keep the device dot centered;
 // a manual map drag (dragstart) cancels it for the rest of that run.
 let followDevice = false;
+let pendingMapRefit = null;
+
+function isMapCollapsed() {
+  const panel = byId('map-panel');
+  return Boolean(
+    panel && panel.classList && typeof panel.classList.contains === 'function' &&
+    panel.classList.contains('collapsed')
+  );
+}
+
+function setMapView(latlng, zoom) {
+  if (isMapCollapsed()) {
+    pendingMapRefit = function () {
+      map.setView(latlng, zoom);
+    };
+    return;
+  }
+  map.setView(latlng, zoom);
+}
 
 // Cancel handler for the map's dragstart event.
 function cancelDeviceFollow() {
@@ -901,6 +920,10 @@ function updateMapView(firstRender, appliedChanged) {
 }
 
 function fitToMarkers() {
+  if (isMapCollapsed()) {
+    pendingMapRefit = fitToMarkers;
+    return;
+  }
   const bounds = L.latLngBounds(state.locations.map(function (l) {
     return [l.latitude, l.longitude];
   }));
@@ -922,6 +945,11 @@ function focusLocation(location) {
     points.push([
       state.devicePosition.latitude, state.devicePosition.longitude,
     ]);
+  }
+  if (isMapCollapsed()) {
+    pendingMapRefit = function () {
+      focusLocation(location);
+    };
   }
   map.fitBounds(L.latLngBounds(points), {maxZoom: 14});
   const marker = markerById[location.id];
@@ -1010,7 +1038,14 @@ function toggleMap() {
   const button = byId('map-toggle');
   button.textContent = collapsed ? 'Show map' : 'Hide map';
   button.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
-  if (!collapsed) map.invalidateSize();
+  if (!collapsed) {
+    map.invalidateSize();
+    if (pendingMapRefit) {
+      const refit = pendingMapRefit;
+      pendingMapRefit = null;
+      refit();
+    }
+  }
 }
 
 // --- device marker and trail -----------------------------------------
@@ -1134,7 +1169,7 @@ function startCityRun() {
       state.cityRunRunning = Boolean(result.data.running);
       if (state.cityRunRunning && result.data.current) {
         beginDeviceTrail(result.data.current);
-        map.setView([result.data.current.lat, result.data.current.lon],
+        setMapView([result.data.current.lat, result.data.current.lon],
           DEVICE_ZOOM);
         followDevice = true;
       }

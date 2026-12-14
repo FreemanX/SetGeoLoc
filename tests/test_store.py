@@ -161,3 +161,24 @@ def test_corrupt_store_file_raises(tmp_path):
 
     with pytest.raises(StoreError, match="Could not read"):
         LocationStore(path).list()
+
+
+def test_malformed_record_in_store_file_raises(tmp_path):
+    import json
+
+    path = tmp_path / "locations.json"
+    path.write_text(json.dumps([{"name": "Missing id", "latitude": 1.0, "longitude": 2.0}]), encoding="utf-8")
+
+    with pytest.raises(StoreError, match="malformed"):
+        LocationStore(path).list()
+
+    path.write_text(json.dumps([{"id": "1", "name": "Bad lat", "latitude": 99.0, "longitude": 2.0}]), encoding="utf-8")
+
+    with pytest.raises(StoreError, match="malformed"):
+        LocationStore(path).list()
+
+
+def test_save_leaves_no_temp_files(tmp_path):
+    store = LocationStore(tmp_path / "locations.json")
+    store.add("Tokyo", 35.6762, 139.6503)
+    assert [p.name for p in tmp_path.iterdir()] == ["locations.json"]

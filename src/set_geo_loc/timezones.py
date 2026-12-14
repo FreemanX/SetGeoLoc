@@ -3,12 +3,14 @@
 The timezone is derived from coordinates on every read; it is never stored.
 """
 
+import threading
 from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
 
 from timezonefinder import TimezoneFinder
 
 _finder = None
+_finder_lock = threading.Lock()
 
 
 def default_now():
@@ -19,9 +21,11 @@ def default_now():
 def timezone_name(latitude, longitude):
     """Return the IANA timezone name at the coordinates, or None if unknown."""
     global _finder
-    if _finder is None:
-        _finder = TimezoneFinder()
-    return _finder.timezone_at(lat=latitude, lng=longitude)
+    with _finder_lock:
+        if _finder is None:
+            _finder = TimezoneFinder()
+        finder = _finder
+    return finder.timezone_at(lat=latitude, lng=longitude)
 
 
 def local_time_info(tz_name, now=None):

@@ -1,2 +1,1 @@
-def main() -> None:
-    print("Hello from set-geo-loc!")
+"""Simulate iPhone GPS locations through ``xcrun devicectl``."""

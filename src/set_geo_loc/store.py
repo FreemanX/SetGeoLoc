@@ -5,6 +5,8 @@ Records are plain dicts: {"id", "name", "latitude", "longitude"}.
 
 import json
 import math
+import os
+import tempfile
 import threading
 import uuid
 from pathlib import Path
@@ -55,7 +57,8 @@ class LocationStore:
 
     def list(self):
         """Return all saved locations in insertion order."""
-        return self._load()
+        with self._lock:
+            return self._load()
 
     def add(self, name, latitude, longitude):
         """Validate and save a new location; return the stored record."""
@@ -118,13 +121,38 @@ class LocationStore:
             raise StoreError(f"Could not read saved locations: {exc}") from exc
         if not isinstance(records, list):
             raise StoreError("Saved locations file is malformed.")
+        for record in records:
+            if not isinstance(record, dict):
+                raise StoreError("Saved locations file is malformed.")
+            record_id = record.get("id")
+            if not isinstance(record_id, str) or not record_id.strip():
+                raise StoreError("Saved locations file is malformed.")
+            try:
+                _validate(
+                    record.get("name"),
+                    record.get("latitude"),
+                    record.get("longitude"),
+                )
+            except StoreError as exc:
+                raise StoreError(f"Saved locations file is malformed: {exc}") from exc
         return records
 
     def _save(self, records):
+        tmp_path = None
         try:
             self._path.parent.mkdir(parents=True, exist_ok=True)
-            self._path.write_text(
-                json.dumps(records, indent=2), encoding="utf-8"
-            )
+            with tempfile.NamedTemporaryFile(
+                mode="w",
+                encoding="utf-8",
+                dir=self._path.parent,
+                prefix=f".{self._path.name}.",
+                suffix=".tmp",
+                delete=False,
+            ) as tmp:
+                tmp_path = Path(tmp.name)
+                tmp.write(json.dumps(records, indent=2))
+            os.replace(tmp_path, self._path)
         except OSError as exc:
+            if tmp_path is not None:
+                tmp_path.unlink(missing_ok=True)
             raise StoreError(f"Could not save locations: {exc}") from exc
