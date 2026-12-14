@@ -11,7 +11,10 @@
   <main>
     <aside class="sidebar">
       <header>
-        <img src="logo.svg" class="logo" alt="set-geo-loc">
+        <div class="header-top">
+          <img src="logo.svg" class="logo" alt="set-geo-loc">
+          <div id="log" class="log-panel" role="log"></div>
+        </div>
         <p class="subtitle">Simulate iPhone GPS locations with devicectl</p>
       </header>
 
@@ -58,13 +61,7 @@
 
       <section class="panel footer-panel">
         <button id="clear-location" type="button" class="danger wide" data-needs-device="true">Clear simulated location</button>
-        <p class="footer-note">
-          The "current" badge marks the location applied in this session;
-          devicectl cannot report the active simulation after a restart.
-        </p>
       </section>
-
-      <div id="status" class="status" role="status"></div>
     </aside>
 
     <section class="table-panel">

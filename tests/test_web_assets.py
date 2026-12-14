@@ -116,6 +116,10 @@ def test_index_has_search_panel():
     # The dropdown sits above the buttons; the divider opens the add row.
     assert html.index('id="search-results"') < html.index('id="go-to-button"')
     assert 'panel-divider' in html
+    # The status box moved to a log panel beside the logo.
+    assert 'id="log"' in html
+    assert 'id="status"' not in html
+    assert 'footer-note' not in html
 
 
 def test_index_has_no_three_field_form():
@@ -224,15 +228,27 @@ def js_page(overrides=""):
     element."""
     return (
         "function el(extra) {\n"
-        "  return Object.assign({textContent: '', value: '', className: '',\n"
+        "  const e = Object.assign({textContent: '', value: '',\n"
+        "      className: '', dataset: {}, childNodes: [],\n"
         "      classList: {add: function () {}, remove: function () {},\n"
         "        toggle: function () {}},\n"
         "      addEventListener: function () {}, setAttribute: function () {},\n"
-        "      appendChild: function () {}}, extra || {});\n"
+        "      appendChild: function () {},\n"
+        "      insertBefore: function (n) { e.childNodes.unshift(n); },\n"
+        "      removeChild: function (n) {\n"
+        "        const i = e.childNodes.indexOf(n);\n"
+        "        if (i >= 0) e.childNodes.splice(i, 1);\n"
+        "      }}, extra || {});\n"
+        "  Object.defineProperty(e, 'firstChild',\n"
+        "    {get: function () { return e.childNodes[0] || null; }});\n"
+        "  Object.defineProperty(e, 'lastChild',\n"
+        "    {get: function () {\n"
+        "      return e.childNodes[e.childNodes.length - 1] || null; }});\n"
+        "  return e;\n"
         "}\n"
         "const elements = {\n"
         "  'search-input': el(), 'search-results': el(), 'name': el(),\n"
-        "  'add-form': el(), 'status': el(), 'location-table': el(),\n"
+        "  'add-form': el(), 'log': el(), 'location-table': el(),\n"
         "  'no-locations': el()"
         + (",\n  " + overrides if overrides else "")
         + "\n};\n"
@@ -245,6 +261,10 @@ def js_page(overrides=""):
         "map = {setView: function () {}, removeLayer: function () {}};\n"
         "markerLayer = {clearLayers: function () {}, "
         "addLayer: function () {}};\n"
+        "function logTop() {\n"
+        "  const n = byId('log').childNodes;\n"
+        "  return n.length ? n[0].textContent : '';\n"
+        "}\n"
     )
 
 
@@ -278,7 +298,7 @@ def test_validate_add_rejects_bad_input_and_accepts_valid_ranges():
         + "      validateAdd('Home', -90, 180),\n"
         + "      validateAdd('Home', 90, -180)],\n"
         + "    saved: saved,\n"
-        + "    status: byId('status').textContent}));\n"
+        + "    status: logTop()}));\n"
         + "}, 0);"
     )
     result = run_app_js(statements)
@@ -328,7 +348,7 @@ def test_place_names_go_to_the_backend_search():
         + "setTimeout(function () {\n"
         + "  console.log(JSON.stringify({\n"
         + "    searches: searches,\n"
-        + "    statusText: byId('status').textContent}));\n"
+        + "    statusText: logTop()}));\n"
         + "}, 0);"
     )
     result = run_app_js(statements)
@@ -675,7 +695,7 @@ def test_go_to_sends_the_pinned_point_to_the_device():
         + "goTo();\n"
         + "setTimeout(function () {\n"
         + "  console.log(JSON.stringify({\n"
-        + "    sent: sent, status: byId('status').textContent}));\n"
+        + "    sent: sent, status: logTop()}));\n"
         + "}, 0);"
     )
     result = run_app_js(statements)
@@ -704,12 +724,79 @@ def test_go_to_without_a_point_asks_for_one():
         + "goTo();\n"
         + "setTimeout(function () {\n"
         + "  console.log(JSON.stringify({\n"
-        + "    sent: sent, status: byId('status').textContent}));\n"
+        + "    sent: sent, status: logTop()}));\n"
         + "}, 0);"
     )
     result = run_app_js(statements)
     assert result["sent"] == []
     assert "Click the map" in result["status"]
+
+
+TABLE_STUB = ("'location-table': (function () { const t = el({rows: [],\n"
+              "  appendChild: function (row) { this.rows.push(row); }});\n"
+              "  Object.defineProperty(t, 'textContent',\n"
+              "    {get: function () { return ''; },\n"
+              "     set: function () { t.rows.length = 0; }});\n"
+              "  return t; })()")
+
+LOC_ROW_A = ("{id: 'a', name: 'A', latitude: 1, longitude: 2,\n"
+             "  utc_offset_minutes: 0, timezone: 'X'}")
+LOC_ROW_B = ("{id: 'b', name: 'B', latitude: 3, longitude: 4,\n"
+             "  utc_offset_minutes: 0, timezone: 'X'}")
+
+
+# The log panel keeps the newest message on top and drops the oldest.
+
+def test_log_panel_keeps_the_newest_message_first_and_caps():
+    statements = (
+        js_page()
+        + "for (var i = 1; i <= 10; i++) setStatus('m' + i);\n"
+        + "setStatus('top', 'error');\n"
+        + "const lines = byId('log').childNodes.map(function (n) {\n"
+        + "  return n.textContent;});\n"
+        + "console.log(JSON.stringify({\n"
+        + "  first: lines[0], count: lines.length,\n"
+        + "  last: lines[lines.length - 1]}));"
+    )
+    result = run_app_js(statements)
+    assert result == {"first": "top", "count": 8, "last": "m4"}
+
+
+# The applied row is tinted in place; no text badge consumes a cell.
+
+def test_the_applied_row_is_highlighted_without_a_badge():
+    statements = (
+        js_page(TABLE_STUB)
+        + "state.locations = [" + LOC_ROW_A + ",\n  " + LOC_ROW_B + "];\n"
+        + "state.lastAppliedId = 'a';\n"
+        + "renderLocations();\n"
+        + "const rows = byId('location-table').rows;\n"
+        + "console.log(JSON.stringify({\n"
+        + "  a: rows[0].className, b: rows[1].className}));"
+    )
+    result = run_app_js(statements)
+    assert result == {"a": "location current", "b": "location"}
+
+
+# Applying a point from FIND A PLACE must drop the saved row's highlight.
+
+def test_go_to_clears_the_highlight_of_a_saved_row():
+    statements = (
+        js_page(TABLE_STUB)
+        + GO_TO_STUBS
+        + "state.locations = [" + LOC_ROW_A + "];\n"
+        + "state.lastAppliedId = 'a';\n"
+        + "renderLocations();\n"
+        + "state.searchPin = {latitude: 35.5, longitude: 139.5};\n"
+        + "goTo();\n"
+        + "setTimeout(function () {\n"
+        + "  const rows = byId('location-table').rows;\n"
+        + "  console.log(JSON.stringify({\n"
+        + "    count: rows.length, first: rows[0].className}));\n"
+        + "}, 0);"
+    )
+    result = run_app_js(statements)
+    assert result == {"count": 1, "first": "location"}
 # Go to must stay disabled until the panel holds a real point.
 
 def test_go_to_button_needs_a_device_and_a_real_point():

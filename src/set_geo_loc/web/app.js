@@ -45,11 +45,20 @@ function call(method) {
 
 let busyCount = 0;
 
+// The log panel keeps the newest message on top and a short history
+// behind it; the panel scrolls beyond the cap.
+const LOG_LIMIT = 8;
+
 function setStatus(message, kind) {
-  const el = byId('status');
-  el.textContent = message;
-  el.className = 'status' + (kind ? ' ' + kind : '');
-  el.classList.toggle('hidden', !message);
+  if (!message) return;
+  const log = byId('log');
+  const line = document.createElement('div');
+  line.className = 'log-line' + (kind ? ' ' + kind : '');
+  line.textContent = message;
+  log.insertBefore(line, log.firstChild);
+  while (log.childNodes.length > LOG_LIMIT) {
+    log.removeChild(log.lastChild);
+  }
 }
 
 function setBusy(busy) {
@@ -224,7 +233,8 @@ function updateSortHeaders() {
 
 function locationRow(location) {
   const tr = document.createElement('tr');
-  tr.className = 'location';
+  tr.className = 'location' +
+    (location.id === state.lastAppliedId ? ' current' : '');
   tr.dataset.id = location.id;
   tr.dataset.offset = location.utc_offset_minutes == null
     ? '' : String(location.utc_offset_minutes);
@@ -233,12 +243,6 @@ function locationRow(location) {
   const nameLine = document.createElement('div');
   nameLine.className = 'location-name';
   nameLine.textContent = location.name;
-  if (location.id === state.lastAppliedId) {
-    const badge = document.createElement('span');
-    badge.className = 'badge';
-    badge.textContent = 'current';
-    nameLine.appendChild(badge);
-  }
   nameCell.appendChild(nameLine);
   tr.appendChild(nameCell);
 
@@ -502,6 +506,7 @@ function goTo() {
       // A transient point belongs to no saved location, so the table's
       // current badge must not mark any row.
       state.lastAppliedId = null;
+      renderLocations();
       setStatus('Sent point to ' + device.name + '.', 'success');
       return refreshDevicePosition();
     });

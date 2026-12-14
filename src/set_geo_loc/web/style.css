@@ -216,22 +216,35 @@ button.remove.armed {
 
 /* --- status bar -------------------------------------------------------- */
 
-.status {
+.header-top {
+  display: flex;
+  align-items: stretch;
+  gap: 10px;
+}
+
+.log-panel {
+  flex: 1;
+  min-width: 0;
+  max-height: 64px;
+  overflow-y: auto;
   border-radius: 8px;
-  padding: 8px 10px;
+  padding: 6px 8px;
   border: 1px solid var(--panel-border);
   background: var(--panel);
   color: var(--text-secondary);
+  font-size: 12px;
 }
 
-.status.success {
+.log-line {
+  margin-bottom: 2px;
+}
+
+.log-line.success {
   color: var(--success);
-  border-color: var(--success);
 }
 
-.status.error {
+.log-line.error {
   color: var(--danger);
-  border-color: var(--danger);
 }
 
 /* --- add form ---------------------------------------------------------- */
@@ -522,15 +535,12 @@ button.remove.armed {
   gap: 6px;
 }
 
-.badge {
-  font-size: 10px;
-  font-weight: 600;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
-  color: var(--accent);
-  border: 1px solid var(--accent);
-  border-radius: 4px;
-  padding: 1px 5px;
+/* The row whose point is applied to the device: tinted with an accent
+   bar instead of a text badge. */
+
+tr.location.current {
+  background: var(--row-hover);
+  box-shadow: inset 3px 0 0 var(--accent);
 }
 
 .col-actions {
@@ -578,12 +588,6 @@ button.remove.armed {
   display: flex;
   flex-direction: column;
   gap: 8px;
-}
-
-.footer-note {
-  margin: 0;
-  font-size: 11px;
-  color: var(--text-secondary);
 }
 
 .empty {
