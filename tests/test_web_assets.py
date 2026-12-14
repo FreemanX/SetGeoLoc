@@ -1340,6 +1340,25 @@ def test_collapsed_map_defers_set_view_until_expanded():
     assert result["afterOpen"] == [["invalidate"], ["setView", [35.0, 139.0], 16]]
 
 
+def test_advanced_settings_is_collapsed_by_default_with_info_tooltips():
+    html = (WEB_DIR / "index.html").read_text(encoding="utf-8")
+    assert '<details class="advanced-settings">' in html
+    assert '<details class="advanced-settings" open' not in html
+    details = html.split('<details class="advanced-settings">')[1].split("</details>")[0]
+    for control_id in (
+        'id="city-run-loop"',
+        'id="city-run-natural"',
+        'id="city-run-drift"',
+        'id="city-run-routing-url"',
+        'id="city-run-import-gpx"',
+        'id="city-run-export-gpx"',
+        'id="city-run-dest-button"',
+    ):
+        assert control_id in details
+    assert details.count('class="info-tip"') == 3
+    assert details.count('data-tip="') == 3
+
+
 # --- section 1: destinations, pause, per-device state, ergonomics ------
 
 def test_sort_devices_puts_connected_booted_devices_first():

@@ -54,26 +54,46 @@
         <h2 class="panel-title">Movement simulation</h2>
         <label class="field-label" for="city-run-speed">Speed (km/h)</label>
         <input id="city-run-speed" type="number" min="0.5" max="40" step="0.5" value="10">
-        <label class="check-row" for="city-run-loop">
-          <input id="city-run-loop" type="checkbox"> Loop back after arrival
-        </label>
-        <label class="check-row" for="city-run-natural">
-          <input id="city-run-natural" type="checkbox"> Natural motion
-        </label>
-        <label class="check-row" for="city-run-drift">
-          <input id="city-run-drift" type="checkbox"> Stationary GPS drift
-        </label>
-        <label class="field-label" for="city-run-routing-url">Routing server</label>
-        <input id="city-run-routing-url" type="text" placeholder="Routing server URL">
-        <div class="form-row form-row-pair">
-          <button id="city-run-import-gpx" type="button">Import GPX</button>
-          <button id="city-run-export-gpx" type="button" disabled>Export GPX</button>
-        </div>
-        <input type="file" id="gpx-file-input" accept=".gpx,application/gpx+xml" class="hidden">
-        <p id="city-run-gpx-status" class="hint hidden"></p>
-        <div class="form-row">
-          <button id="city-run-dest-button" type="button">Use pinned point as destination</button>
-        </div>
+        <details class="advanced-settings">
+          <summary class="advanced-summary">Advanced settings</summary>
+          <div class="advanced-body">
+            <div class="toggle-row">
+              <label class="check-row" for="city-run-loop">
+                <input id="city-run-loop" type="checkbox"> Loop back after arrival
+              </label>
+              <span class="info-tip" tabindex="0"
+                aria-label="Loop back after arrival info"
+                data-tip="When a destination or GPX route finishes, return or repeat continuously instead of stopping.">i</span>
+            </div>
+            <div class="toggle-row">
+              <label class="check-row" for="city-run-natural">
+                <input id="city-run-natural" type="checkbox"> Natural motion
+              </label>
+              <span class="info-tip" tabindex="0"
+                aria-label="Natural motion info"
+                data-tip="Varies step speed by ±15% and pauses briefly at sharp turns to mimic real movement.">i</span>
+            </div>
+            <div class="toggle-row">
+              <label class="check-row" for="city-run-drift">
+                <input id="city-run-drift" type="checkbox"> Stationary GPS drift
+              </label>
+              <span class="info-tip" tabindex="0"
+                aria-label="Stationary GPS drift info"
+                data-tip="Wanders within 5–15 m of the start point to simulate stationary GPS noise without traveling.">i</span>
+            </div>
+            <label class="field-label" for="city-run-routing-url">Routing server</label>
+            <input id="city-run-routing-url" type="text" placeholder="Routing server URL">
+            <div class="form-row form-row-pair">
+              <button id="city-run-import-gpx" type="button">Import GPX</button>
+              <button id="city-run-export-gpx" type="button" disabled>Export GPX</button>
+            </div>
+            <input type="file" id="gpx-file-input" accept=".gpx,application/gpx+xml" class="hidden">
+            <p id="city-run-gpx-status" class="hint hidden"></p>
+            <div class="form-row">
+              <button id="city-run-dest-button" type="button">Use pinned point as destination</button>
+            </div>
+          </div>
+        </details>
         <p id="city-run-dest" class="hint">No destination: free roam.</p>
         <p class="hint">Starts from the set location.</p>
         <div class="form-row-pair">
