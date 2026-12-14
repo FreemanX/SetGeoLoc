@@ -16,9 +16,12 @@ Caveats:
 The HTTP fetch is injectable, so tests run offline and deterministic.
 """
 
+import logging
 import math
 
 from .cityrun import destination_point
+
+_LOGGER = logging.getLogger(__name__)
 
 # App identity for public HTTP APIs. Nominatim's usage policy asks for
 # an identifying User-Agent; the OSRM demo server gets the same.
@@ -64,7 +67,8 @@ def plan_leg(latitude, longitude, rng, fetch_json, speed_kmh=10.0):
         coordinates = payload["routes"][0]["geometry"]["coordinates"]
         # OSRM geojson is [lon, lat]; the player works in (lat, lon).
         points = [(float(lat), float(lon)) for lon, lat in coordinates]
-    except Exception:
+    except Exception as exc:
+        _LOGGER.warning("route planning failed: %s", exc)
         return None
     if len(points) < 2:
         return None

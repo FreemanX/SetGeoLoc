@@ -23,10 +23,23 @@ the sleep function and the clock are injectable, so tests run
 deterministically, offline and instantly.
 """
 
+import logging
 import math
 import random
 import threading
 import time
+
+from .devicectl import DeviceCtlError
+
+_LOGGER = logging.getLogger(__name__)
+
+# A device connection can drop for a moment (locked screen, Wi-Fi blip);
+# retry a push a couple of times before giving up on the whole run.
+POSITION_PUSH_RETRIES = 2
+POSITION_PUSH_RETRY_SECONDS = 2.0
+CONNECTION_ERROR_MARKERS = ("remoteService", "remote process")
+CONNECTION_HINT = (" The iPhone may be locked or asleep; keep it unlocked "
+                   "and awake during a run.")
 
 # A devicectl set takes about a second; the step interval must exceed it
 # so the device is never asked to move while a previous set still runs.
@@ -218,6 +231,7 @@ class CityRun:
             }
 
     def _run(self, stop_flag, udid, latitude, longitude):
+        _LOGGER.info("city run started")
         try:
             self._run_steps(stop_flag, udid, latitude, longitude)
         except Exception as exc:
@@ -226,7 +240,7 @@ class CityRun:
 
     def _run_steps(self, stop_flag, udid, latitude, longitude):
         try:
-            self._set_position(udid, latitude, longitude)
+            self._push(stop_flag, udid, latitude, longitude)
         except Exception as exc:
             self._finish(stop_flag, str(exc))
             return
@@ -243,11 +257,25 @@ class CityRun:
             if leg_ended:
                 self._begin_leg(stop_flag)
             try:
-                self._set_position(udid, position[0], position[1])
+                self._push(stop_flag, udid, position[0], position[1])
             except Exception as exc:
                 self._finish(stop_flag, str(exc))
                 return
         self._finish(stop_flag, None)
+
+    def _push(self, stop_flag, udid, latitude, longitude):
+        """Send one position, retrying transient connection failures."""
+        for attempt in range(POSITION_PUSH_RETRIES + 1):
+            try:
+                self._set_position(udid, latitude, longitude)
+                return
+            except DeviceCtlError as exc:
+                if attempt >= POSITION_PUSH_RETRIES or stop_flag.is_set():
+                    raise
+                _LOGGER.warning(
+                    "position push failed (attempt %d of %d): %s",
+                    attempt + 1, POSITION_PUSH_RETRIES + 1, exc)
+                self._sleep(POSITION_PUSH_RETRY_SECONDS)
 
     def _begin_leg(self, stop_flag):
         """Plan and install the next leg from the current position.
@@ -327,5 +355,11 @@ class CityRun:
             if self._stop_flag is not stop_flag:
                 return
             self._running = False
+            if error is not None:
+                if any(marker in error for marker in CONNECTION_ERROR_MARKERS):
+                    error = error + CONNECTION_HINT
+                _LOGGER.error("city run stopped: %s", error)
+            else:
+                _LOGGER.info("city run stopped")
             self._error = error
             self._ended_at = self._clock()

@@ -6,6 +6,7 @@ runner, store path, timezone lookup and clock are injectable for tests.
 """
 
 import json
+import logging
 import math
 import urllib.parse
 import urllib.request
@@ -20,7 +21,11 @@ def _ok(data=None):
     return {"ok": True, "data": data}
 
 
+_LOGGER = logging.getLogger(__name__)
+
+
 def _fail(error):
+    _LOGGER.error(str(error))
     return {"ok": False, "error": str(error)}
 
 

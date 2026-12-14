@@ -1,9 +1,11 @@
 """Application entry point: create the window and start pywebview."""
 
+import logging
 from pathlib import Path
 
 import webview
 
+from . import applog
 from .api import Api
 
 WINDOW_TITLE = "set-geo-loc"
@@ -13,6 +15,8 @@ ICON_PATH = WEB_DIR / "logo.png"
 
 
 def main():
+    applog.configure()
+    logging.getLogger(__name__).info("set-geo-loc starting")
     webview.create_window(
         WINDOW_TITLE,
         str(INDEX_PATH),
