@@ -11,8 +11,9 @@ import math
 import urllib.parse
 import urllib.request
 import webbrowser
+from pathlib import Path
 
-from . import devicectl, routing, timezones
+from . import applog, devicectl, routing, timezones
 from .cityrun import SPEED_MAX_KMH, SPEED_MIN_KMH, CityRun
 from .store import LocationStore, StoreError, validate_coordinates
 
@@ -53,6 +54,7 @@ def _to_ranged_float(value, label, low, high):
 NOMINATIM_SEARCH_URL = "https://nominatim.openstreetmap.org/search"
 NOMINATIM_TIMEOUT_S = 10.0
 NOMINATIM_LIMIT = 5
+LOG_PAGE_PATH = Path(__file__).parent / "web" / "log.html"
 
 
 def _urllib_fetch_json(url, headers):
@@ -111,6 +113,28 @@ class Api:
         try:
             self._store.remove(location_id)
             return _ok()
+        except Exception as exc:
+            return _fail(exc)
+
+    def open_log_window(self):
+        """Open the full log in a second window with selectable text."""
+        try:
+            import webview
+
+            window = webview.create_window(
+                "set-geo-loc log", str(LOG_PAGE_PATH),
+                js_api=self, width=760, height=560,
+            )
+            window.show()
+            return _ok()
+        except Exception as exc:
+            return _fail(exc)
+
+    def get_log_text(self, path=None):
+        try:
+            target = Path(path) if path else applog.LOG_PATH
+            text = target.read_text(encoding="utf-8") if target.exists() else ""
+            return _ok({"text": text})
         except Exception as exc:
             return _fail(exc)
 

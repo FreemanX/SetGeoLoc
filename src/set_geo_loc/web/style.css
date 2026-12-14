@@ -90,6 +90,14 @@ main {
   overflow: auto;
 }
 
+.logo-button {
+  display: block;
+  padding: 0;
+  border: 0;
+  background: none;
+  cursor: pointer;
+}
+
 .logo {
   display: block;
   width: 56px;

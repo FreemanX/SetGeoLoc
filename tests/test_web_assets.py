@@ -215,6 +215,26 @@ def test_search_form_is_wired_to_on_search_submit():
     assert "byId('search-form').addEventListener('submit', onSearchSubmit)" in wiring
 
 
+def test_logo_button_is_wired_to_the_log_window():
+    js = (WEB_DIR / "app.js").read_text(encoding="utf-8")
+    wiring = js[js.index("function init()") :]
+    assert "byId('open-log').addEventListener('click', openLogWindow)" in wiring
+    html = (WEB_DIR / "index.html").read_text(encoding="utf-8")
+    assert 'id="open-log"' in html
+
+
+def test_city_run_line_hides_the_error_text():
+    statements = (
+        js_page("'city-run-status': el()")
+        + "updateCityRunLine({running: false, current: {lat: 35.0, lon: 139.0},\n"
+        + "  distance_m: 20, elapsed_s: 30, following_roads: false,\n"
+        + "  error: 'boom'});\n"
+        + "console.log(JSON.stringify({line: byId('city-run-status').textContent}));"
+    )
+    result = run_app_js(statements)
+    assert result["line"] == "Stopped at 0.02 km, 00:30"
+
+
 # --- functional app.js tests (node) -----------------------------------
 #
 # app.js runs inside a pywebview page, not as a module, so these tests

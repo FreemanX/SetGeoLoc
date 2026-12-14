@@ -1046,17 +1046,21 @@ function updateCityRunLine(data) {
   const line = (data.distance_m / 1000).toFixed(2) + ' km, ' +
     fmtElapsed(data.elapsed_s);
   const mode = data.following_roads ? 'following roads' : 'free movement';
-  let text;
-  if (data.running) {
-    text = 'Running (' + mode + ') - ' + line;
-  } else if (data.error) {
-    text = 'Stopped at ' + line + ': ' + data.error;
-  } else {
-    text = 'Stopped at ' + line;
-  }
-  el.textContent = text;
+  // The error text stays in the log panel: raw devicectl failures are
+  // too long and too technical to read on this line.
+  el.textContent = data.running
+    ? 'Running (' + mode + ') - ' + line
+    : 'Stopped at ' + line;
   el.classList.toggle('running', Boolean(data.running));
   el.classList.remove('hidden');
+}
+
+// The header logo opens the full log in a second window; the main log
+// panel only keeps the last few lines.
+function openLogWindow() {
+  return call('open_log_window').then(function (result) {
+    if (!result.ok) setStatus(result.error, 'error');
+  });
 }
 
 function fmtElapsed(seconds) {
@@ -1125,6 +1129,7 @@ function onAnyClick(event) {
 
 function init() {
   initMap();
+  byId('open-log').addEventListener('click', openLogWindow);
   byId('map-toggle').addEventListener('click', toggleMap);
   window.addEventListener('resize', function () {
     map.invalidateSize();

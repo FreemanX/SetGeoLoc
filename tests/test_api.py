@@ -477,6 +477,22 @@ def test_start_city_run_rejects_speed_out_of_range(tmp_path):
     assert [c for c in city_run.calls if c[0] == "start"] == []
 
 
+def test_get_log_text_reads_the_given_path(tmp_path):
+    log = tmp_path / "set_geo_loc.log"
+    log.write_text("2026-12-14 10:00:00,000 INFO x: hello\n", encoding="utf-8")
+    api = make_api(tmp_path)
+    result = api.get_log_text(path=str(log))
+    assert result["ok"] is True
+    assert result["data"]["text"] == "2026-12-14 10:00:00,000 INFO x: hello\n"
+
+
+def test_get_log_text_is_empty_when_the_file_is_missing(tmp_path):
+    api = make_api(tmp_path)
+    result = api.get_log_text(path=str(tmp_path / "nope.log"))
+    assert result["ok"] is True
+    assert result["data"]["text"] == ""
+
+
 def test_set_coordinates_stops_an_active_movement_run(tmp_path):
     city_run = FakeCityRun()
 

@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>set-geo-loc log</title>
+<style>
+  body {
+    margin: 0;
+    font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace;
+    background: #1e1f24;
+    color: #e8e8ea;
+  }
+  header {
+    display: flex;
+    gap: 8px;
+    align-items: center;
+    padding: 8px 12px;
+    background: #26272e;
+    border-bottom: 1px solid #3a3b44;
+  }
+  button { font: inherit; padding: 4px 10px; }
+  pre {
+    margin: 0;
+    padding: 12px;
+    white-space: pre-wrap;
+    word-break: break-word;
+    user-select: text;
+    cursor: text;
+  }
+</style>
+</head>
+<body>
+<header>
+  <button type="button" id="refresh">Refresh</button>
+</header>
+<pre id="log">loading...</pre>
+<script>
+  function load() {
+    window.pywebview.api.get_log_text().then(function (result) {
+      var el = document.getElementById('log');
+      el.textContent = result.ok ? result.data.text : (result.error || 'no log');
+    });
+  }
+  document.getElementById('refresh').addEventListener('click', load);
+  window.addEventListener('pywebviewready', load);
+</script>
+</body>
+</html>

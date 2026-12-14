@@ -21,7 +21,9 @@ locations.
   operation reports success or the devicectl error text.
 - Operation feedback lands in a log panel beside the app icon: applied and
   sent points include the coordinates they carry, and the panel keeps the
-  last few messages while you scroll up through the history.
+  last few messages while you scroll up through the history. Clicking the
+  app icon opens the full log in its own window, where the text is
+  selectable and copyable.
 - Shows each location's timezone (derived offline from the coordinates via
   timezonefinder) and its current local time.
 - Interactive map above the table (Leaflet, bundled locally, no API keys):
