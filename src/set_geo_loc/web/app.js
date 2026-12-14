@@ -751,11 +751,19 @@ function fitToMarkers() {
   map.fitBounds(bounds, { padding: [30, 30], maxZoom: 12 });
 }
 
-// A table row click pans/zooms to the location and opens its popup.
+// A table row click pans/zooms to the location and opens its popup. The
+// view also keeps the device's point in frame, so focusing a row never
+// hides where the device currently is.
 
 function focusLocation(location) {
   if (!map) return;
-  map.setView([location.latitude, location.longitude], 14);
+  const points = [[location.latitude, location.longitude]];
+  if (state.devicePosition) {
+    points.push([
+      state.devicePosition.latitude, state.devicePosition.longitude,
+    ]);
+  }
+  map.fitBounds(L.latLngBounds(points), {maxZoom: 14});
   const marker = markerById[location.id];
   if (marker) marker.openPopup();
 }

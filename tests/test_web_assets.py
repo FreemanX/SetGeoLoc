@@ -148,7 +148,7 @@ def test_table_row_click_zooms_and_opens_popup():
     # The row click must ignore clicks on the Set/Remove buttons.
     assert "event.target.closest('button')" in js
     focus = js[js.index("function focusLocation"):]
-    assert "setView([location.latitude, location.longitude], 14)" in focus
+    assert "fitBounds(L.latLngBounds(points), {maxZoom: 14})" in focus
     assert "openPopup()" in focus
 
 
@@ -160,6 +160,31 @@ def test_locate_control_button_on_the_map():
     # With nothing applied this session the button resets the view.
     locate = js[js.index("function onLocateClick"):]
     assert "resetMapView()" in locate
+
+
+# Focusing a row keeps the device point in frame: the view fits both
+# points, capped at the old row zoom.
+
+def test_focus_location_keeps_the_device_point_in_frame():
+    statements = (
+        js_page()
+        + "const seen = [];\n"
+        + "map = {setView: function () {}, removeLayer: function () {},\n"
+        + "  fitBounds: function (bounds, opts) { seen.push({\n"
+        + "    bounds: bounds, maxZoom: opts.maxZoom}); }};\n"
+        + "L.latLngBounds = function (pts) { return pts; };\n"
+        + "state.devicePosition = {latitude: 35.6812,\n"
+        + "  longitude: 139.7671};\n"
+        + "focusLocation({id: 'a', latitude: 35.68, longitude: 139.76});\n"
+        + "state.devicePosition = null;\n"
+        + "focusLocation({id: 'a', latitude: 35.68, longitude: 139.76});\n"
+        + "console.log(JSON.stringify({seen: seen}));"
+    )
+    result = run_app_js(statements)
+    assert result["seen"] == [
+        {"bounds": [[35.68, 139.76], [35.6812, 139.7671]], "maxZoom": 14},
+        {"bounds": [[35.68, 139.76]], "maxZoom": 14},
+    ]
 
 
 # The movement simulation panel: no start-from picker. The run always
