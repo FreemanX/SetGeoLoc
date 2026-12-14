@@ -123,7 +123,7 @@ class Api:
 
             window = webview.create_window(
                 "set-geo-loc log", str(LOG_PAGE_PATH),
-                js_api=self, width=760, height=560,
+                js_api=self, width=760, height=560, text_select=True,
             )
             window.show()
             return _ok()
@@ -135,21 +135,6 @@ class Api:
             target = Path(path) if path else applog.LOG_PATH
             text = target.read_text(encoding="utf-8") if target.exists() else ""
             return _ok({"text": text})
-        except Exception as exc:
-            return _fail(exc)
-
-    def copy_log_text(self, path=None):
-        """Put the log text on the macOS clipboard, independent of the
-        web view's own selection and copy handling."""
-        try:
-            result = self.get_log_text(path)
-            text = result["data"]["text"] if result["ok"] else ""
-            from AppKit import NSPasteboard
-
-            pasteboard = NSPasteboard.generalPasteboard()
-            pasteboard.clearContents()
-            pasteboard.setString_forType_(text, "public.utf8-plain-text")
-            return _ok()
         except Exception as exc:
             return _fail(exc)
 

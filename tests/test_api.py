@@ -493,6 +493,33 @@ def test_get_log_text_is_empty_when_the_file_is_missing(tmp_path):
     assert result["data"]["text"] == ""
 
 
+def test_open_log_window_asks_for_selectable_text(tmp_path, monkeypatch):
+    # pywebview disables text selection unless the window asks for it;
+    # the log window must allow highlight and Cmd-C copying.
+    import sys
+    from types import SimpleNamespace
+
+    calls = {}
+
+    class FakeWindow:
+        def show(self):
+            calls["shown"] = True
+
+    def fake_create_window(title, url, **kwargs):
+        calls["title"] = title
+        calls.update(kwargs)
+        return FakeWindow()
+
+    monkeypatch.setitem(
+        sys.modules, "webview", SimpleNamespace(create_window=fake_create_window)
+    )
+    api = make_api(tmp_path)
+    result = api.open_log_window()
+    assert result["ok"] is True
+    assert calls["shown"] is True
+    assert calls["text_select"] is True
+
+
 def test_set_coordinates_stops_an_active_movement_run(tmp_path):
     city_run = FakeCityRun()
 

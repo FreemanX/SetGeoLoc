@@ -134,10 +134,6 @@ function renderDevices() {
     return;
   }
   select.disabled = false;
-  const placeholder = document.createElement('option');
-  placeholder.value = '';
-  placeholder.textContent = 'Select a device...';
-  select.appendChild(placeholder);
   state.devices.forEach(function (device) {
     const option = document.createElement('option');
     option.value = device.udid;
@@ -147,7 +143,9 @@ function renderDevices() {
   const stillThere = state.devices.some(function (d) {
     return d.udid === state.selectedUdid;
   });
-  if (!stillThere) state.selectedUdid = null;
+  // Every device-scoped button (Clear included) stays disabled without a
+  // selection, so the first device is picked until the user chooses one.
+  if (!stillThere) state.selectedUdid = state.devices[0].udid;
   select.value = state.selectedUdid || '';
 }
 

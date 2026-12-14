@@ -8,8 +8,9 @@ locations.
 
 ## What it does
 
-- Lists the devices devicectl knows about (physical and simulator); pick one
-  from the selector and press Refresh to rescan.
+- Lists the devices devicectl knows about (physical and simulator); the
+  first is selected by default, so Clear works right after launch.
+  Press Refresh to rescan.
 - Find a place by name (searched online through Nominatim) or paste
   coordinates; the top result is pinned on the map and the name field is
   prefilled right away (a raw coordinate pin keeps the name field as it

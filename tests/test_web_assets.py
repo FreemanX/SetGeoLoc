@@ -223,6 +223,34 @@ def test_logo_button_is_wired_to_the_log_window():
     assert 'id="open-log"' in html
 
 
+def test_log_page_has_no_copy_button():
+    # The log window copies through native selection and Cmd-C, not a
+    # button: the pasteboard helper was removed on request.
+    html = (WEB_DIR / "log.html").read_text(encoding="utf-8")
+    api = (WEB_DIR.parent / "api.py").read_text(encoding="utf-8")
+    assert "copy-all" not in html
+    assert "copy_log_text" not in api
+
+
+def test_render_devices_picks_the_first_device_until_chosen():
+    # Clear (and every device-scoped button) stays disabled without a
+    # selection, so loading the list picks the first device by default.
+    statements = (
+        js_page("'device-select': el()")
+        + "state.devices = [{name: 'first', udid: 'u1'},"
+        + " {name: 'second', udid: 'u2'}];\n"
+        + "renderDevices();\n"
+        + "const auto = [state.selectedUdid, byId('device-select').value];\n"
+        + "state.selectedUdid = 'u2';\n"
+        + "renderDevices();\n"
+        + "const kept = [state.selectedUdid, byId('device-select').value];\n"
+        + "console.log(JSON.stringify({auto: auto, kept: kept}));"
+    )
+    result = run_app_js(statements)
+    assert result["auto"] == ["u1", "u1"]
+    assert result["kept"] == ["u2", "u2"]
+
+
 def test_city_run_line_hides_the_error_text():
     statements = (
         js_page("'city-run-status': el()")
