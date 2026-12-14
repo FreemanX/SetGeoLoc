@@ -138,6 +138,21 @@ class Api:
         except Exception as exc:
             return _fail(exc)
 
+    def copy_log_text(self, path=None):
+        """Put the log text on the macOS clipboard, independent of the
+        web view's own selection and copy handling."""
+        try:
+            result = self.get_log_text(path)
+            text = result["data"]["text"] if result["ok"] else ""
+            from AppKit import NSPasteboard
+
+            pasteboard = NSPasteboard.generalPasteboard()
+            pasteboard.clearContents()
+            pasteboard.setString_forType_(text, "public.utf8-plain-text")
+            return _ok()
+        except Exception as exc:
+            return _fail(exc)
+
     def set_location(self, udid, location_id):
         try:
             record = self._find_location(location_id)

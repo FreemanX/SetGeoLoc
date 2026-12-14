@@ -32,6 +32,7 @@
 <body>
 <header>
   <button type="button" id="refresh">Refresh</button>
+  <button type="button" id="copy-all">Copy all</button>
 </header>
 <pre id="log">loading...</pre>
 <script>
@@ -42,6 +43,13 @@
     });
   }
   document.getElementById('refresh').addEventListener('click', load);
+  document.getElementById('copy-all').addEventListener('click', function () {
+    var button = this;
+    window.pywebview.api.copy_log_text().then(function (result) {
+      button.textContent = result.ok ? 'Copied' : 'Copy failed';
+      setTimeout(function () { button.textContent = 'Copy all'; }, 1500);
+    });
+  });
   window.addEventListener('pywebviewready', load);
 </script>
 </body>
