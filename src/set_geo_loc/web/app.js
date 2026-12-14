@@ -70,6 +70,11 @@ function updateActionState() {
     if (btn.id === 'city-run-stop-button') {
       disabled = disabled || !state.cityRunRunning;
     }
+    if (btn.id === 'go-to-button') {
+      // Go to needs a real point in the panel: a pinned search result,
+      // pasted coordinates or a map click.
+      disabled = disabled || !state.searchPin;
+    }
     btn.disabled = disabled;
   });
 }
@@ -448,6 +453,7 @@ function pinSearchResult(result, zoom) {
   // variant of the same place.
   if (result.name) byId('name').value = result.name;
   byId('add-form').classList.remove('hidden');
+  updateActionState();
 }
 
 function clearSearchPin() {
@@ -459,6 +465,7 @@ function clearSearchPin() {
   byId('add-form').classList.add('hidden');
   clearSearchResults();
   byId('search-input').value = '';
+  updateActionState();
 }
 
 // Go to sends the point the search panel currently represents to the

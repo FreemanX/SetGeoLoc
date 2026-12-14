@@ -267,6 +267,14 @@ button.remove.armed {
   margin: 0 0 8px;
 }
 
+/* Thin rule separating the search controls from the add-location row. */
+
+.panel-divider {
+  border: 0;
+  border-top: 1px solid var(--panel-border);
+  margin: 0 0 10px;
+}
+
 /* --- map panel --------------------------------------------------------- */
 
 /* The right panel is a vertical stack: the map takes about 45% of the

@@ -113,6 +113,9 @@ def test_index_has_search_panel():
     assert '<form id="add-form" class="hidden">' in html
     assert 'id="name"' in html
     assert 'id="go-to-button"' in html
+    # The dropdown sits above the buttons; the divider opens the add row.
+    assert html.index('id="search-results"') < html.index('id="go-to-button"')
+    assert 'panel-divider' in html
 
 
 def test_index_has_no_three_field_form():
@@ -707,6 +710,28 @@ def test_go_to_without_a_point_asks_for_one():
     result = run_app_js(statements)
     assert result["sent"] == []
     assert "Click the map" in result["status"]
+# Go to must stay disabled until the panel holds a real point.
+
+def test_go_to_button_needs_a_device_and_a_real_point():
+    statements = (
+        js_page()
+        + "const goBtn = {id: 'go-to-button',\n"
+        + "  dataset: {needsDevice: 'true'}, disabled: true};\n"
+        + "document.querySelectorAll = function () { return [goBtn]; };\n"
+        + "state.selectedUdid = 'u';\n"
+        + "updateActionState();\n"
+        + "const withoutPin = goBtn.disabled;\n"
+        + "pinSearchResult({name: 'A', latitude: 1, longitude: 2}, null);\n"
+        + "const withPin = goBtn.disabled;\n"
+        + "clearSearchPin();\n"
+        + "const afterClear = goBtn.disabled;\n"
+        + "console.log(JSON.stringify({\n"
+        + "  withoutPin: withoutPin, withPin: withPin,\n"
+        + "  afterClear: afterClear}));"
+    )
+    result = run_app_js(statements)
+    assert result == {"withoutPin": True, "withPin": False, "afterClear": True}
+
 # The search results dropdown replaces the old stacked result rows.
 
 def test_search_results_render_as_dropdown_options_and_picking_pins():

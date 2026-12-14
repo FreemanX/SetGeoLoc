@@ -27,13 +27,14 @@
           <div class="form-row">
             <input id="search-input" type="text" placeholder="Search a place or paste lat, lon" autocomplete="off">
           </div>
+          <select id="search-results" class="search-results hidden"></select>
           <div class="form-row form-row-pair">
             <button id="search-button" type="submit">Search</button>
             <button id="go-to-button" type="button" data-needs-device="true">Go to</button>
           </div>
         </form>
-        <select id="search-results" class="search-results hidden"></select>
         <form id="add-form" class="hidden">
+          <hr class="panel-divider">
           <div class="form-row">
             <input id="name" type="text" placeholder="Name (e.g. Tokyo Office)" autocomplete="off">
           </div>

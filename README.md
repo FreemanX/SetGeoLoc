@@ -14,8 +14,8 @@ locations.
   coordinates; the top result is pinned on the map and the name field is
   prefilled right away (a raw coordinate pin keeps the name field as it
   was), the dropdown switches the pin, and one click adds it.
-  Go to sends the pinned point (or the typed coordinate) to the device
-  without saving it.
+  Go to stays disabled until the panel holds a point, then sends that
+  point to the device without saving it.
   Locations persist in `locations.json` in the project directory (gitignored).
 - Apply a location to the selected device or clear the simulation; every
   operation reports success or the devicectl error text.
