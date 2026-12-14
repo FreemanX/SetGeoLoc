@@ -54,15 +54,24 @@
         <h2 class="panel-title">Movement simulation</h2>
         <label class="field-label" for="city-run-speed">Speed (km/h)</label>
         <input id="city-run-speed" type="number" min="0.5" max="40" step="0.5" value="10">
+        <label class="check-row" for="city-run-loop">
+          <input id="city-run-loop" type="checkbox"> Loop back after arrival
+        </label>
+        <div class="form-row">
+          <button id="city-run-dest-button" type="button">Use pinned point as destination</button>
+        </div>
+        <p id="city-run-dest" class="hint">No destination: free roam.</p>
         <p class="hint">Starts from the set location.</p>
         <div class="form-row-pair">
           <button id="city-run-start-button" type="button" class="primary" data-needs-device="true">Start</button>
+          <button id="city-run-pause-button" type="button" disabled>Pause</button>
           <button id="city-run-stop-button" type="button">Stop</button>
         </div>
         <p id="city-run-status" class="city-run-status hidden"></p>
       </section>
 
       <section class="panel footer-panel">
+        <button id="save-position" type="button" class="wide" disabled>Save device position</button>
         <button id="clear-location" type="button" class="danger wide" data-needs-device="true">Clear simulated location</button>
       </section>
     </aside>
@@ -76,6 +85,7 @@
         <div id="map" class="map"></div>
       </section>
       <h2 class="panel-title">Saved locations</h2>
+      <input id="location-filter" type="text" placeholder="Filter by name or timezone" autocomplete="off">
       <div class="table-scroll">
         <table class="location-table">
           <thead>

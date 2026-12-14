@@ -4,21 +4,56 @@
 <meta charset="utf-8">
 <title>set-geo-loc log</title>
 <style>
+  :root {
+    color-scheme: dark light;
+  }
+
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --log-bg: #1e1f24;
+      --log-text: #e8e8ea;
+      --log-header-bg: #26272e;
+      --log-border: #3a3b44;
+      --log-sep-border: #3a3d46;
+      --log-sep: #8a8f98;
+      --log-warning: #e8c46b;
+      --log-error: #f28b82;
+    }
+  }
+
+  @media (prefers-color-scheme: light) {
+    :root {
+      --log-bg: #ffffff;
+      --log-text: #1c1c1e;
+      --log-header-bg: #f2f2f7;
+      --log-border: #d8d8de;
+      --log-sep-border: #d8d8de;
+      --log-sep: #6e6e77;
+      --log-warning: #9a6700;
+      --log-error: #d1242f;
+    }
+  }
+
   body {
     margin: 0;
     font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace;
-    background: #1e1f24;
-    color: #e8e8ea;
+    background: var(--log-bg);
+    color: var(--log-text);
   }
   header {
     display: flex;
     gap: 8px;
     align-items: center;
     padding: 8px 12px;
-    background: #26272e;
-    border-bottom: 1px solid #3a3b44;
+    background: var(--log-header-bg);
+    border-bottom: 1px solid var(--log-border);
   }
   button { font: inherit; padding: 4px 10px; }
+  .tail-row {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+  }
   #log {
     margin: 0;
     padding: 12px;
@@ -30,17 +65,18 @@
   .session-sep {
     margin: 16px 0 6px;
     padding-top: 6px;
-    border-top: 1px solid #3a3d46;
-    color: #8a8f98;
+    border-top: 1px solid var(--log-sep-border);
+    color: var(--log-sep);
   }
   .session-sep:first-child { margin-top: 0; }
-  .lv-warning { color: #e8c46b; }
-  .lv-error { color: #f28b82; }
+  .lv-warning { color: var(--log-warning); }
+  .lv-error { color: var(--log-error); }
 </style>
 </head>
 <body>
 <header>
   <button type="button" id="refresh">Refresh</button>
+  <label class="tail-row"><input type="checkbox" id="autoscroll" checked> Auto-scroll</label>
 </header>
 <div id="log">loading...</div>
 <script>
@@ -50,6 +86,9 @@
   // Same literal as applog.SESSION_START_MESSAGE: each occurrence opens
   // a new session block in the view.
   var SESSION_START = 'set-geo-loc starting';
+  // The tail toggle: while checked the view follows new lines to the
+  // bottom; unchecking it lets the user read while the log grows.
+  var autoScroll = true;
 
   function render(text) {
     var el = document.getElementById('log');
@@ -70,6 +109,9 @@
       row.textContent = line;
       el.appendChild(row);
     });
+    if (autoScroll) {
+      el.scrollTop = el.scrollHeight;
+    }
   }
 
   function load() {
@@ -80,6 +122,9 @@
     });
   }
   document.getElementById('refresh').addEventListener('click', load);
+  document.getElementById('autoscroll').addEventListener('change', function () {
+    autoScroll = this.checked;
+  });
   if (window.pywebview && window.pywebview.api) {
     load();
   } else {

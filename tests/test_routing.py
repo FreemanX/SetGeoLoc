@@ -121,3 +121,39 @@ def test_plan_leg_returns_none_on_malformed_responses():
         fetch = FakeFetch(payload=payload)
 
         assert routing.plan_leg(35.0, 139.0, random.Random(5), fetch) is None, payload
+
+
+def test_plan_route_requests_both_endpoints_and_flips_lon_lat_order():
+    fetch = FakeFetch(payload=OSRM_PAYLOAD)
+
+    points = routing.plan_route(35.0, 139.0, 35.6, 139.7, fetch)
+
+    assert points == [(35.0, 139.0), (35.0004, 139.0005), (35.0009, 139.001)]
+    url = fetch.requests[0]["url"]
+    # .../driving/{lon1},{lat1};{lon2},{lat2}?...
+    assert url.endswith(
+        "/139.000000,35.000000;139.700000,35.600000"
+        "?overview=full&geometries=geojson"
+    )
+    assert url.startswith("https://router.project-osrm.org/route/v1/driving/")
+    assert fetch.requests[0]["headers"]["User-Agent"] == routing.USER_AGENT
+
+
+def test_plan_route_returns_none_on_network_error():
+    fetch = FakeFetch(error=OSError("network is down"))
+
+    assert routing.plan_route(35.0, 139.0, 35.6, 139.7, fetch) is None
+
+
+def test_plan_route_returns_none_on_malformed_responses():
+    malformed = [
+        {},
+        {"routes": []},
+        {"routes": [{"geometry": {"coordinates": []}}]},
+        # A single coordinate is not a path to follow.
+        {"routes": [{"geometry": {"coordinates": [[139.0, 35.0]]}}]},
+    ]
+    for payload in malformed:
+        fetch = FakeFetch(payload=payload)
+
+        assert routing.plan_route(35.0, 139.0, 35.6, 139.7, fetch) is None, payload

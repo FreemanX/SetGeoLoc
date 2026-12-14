@@ -22,7 +22,39 @@ const state = {
   devicePosition: null,
   // The saved location being edited in the table, or null.
   editingId: null,
+  // The run destination pinned from the search panel ({latitude,
+  // longitude} or null); without one the simulation wanders freely.
+  runDestination: null,
+  // True while an active run is paused by the Pause button.
+  cityRunPaused: false,
 };
+
+// View preferences (sort, map state, tile layer, last speed) persist in
+// localStorage. The node test harness has no localStorage, so both
+// helpers no-op when it is missing.
+
+const PREFS_KEY = 'set-geo-loc-prefs';
+
+function loadPrefs() {
+  if (typeof localStorage === 'undefined') return {};
+  try {
+    const raw = localStorage.getItem(PREFS_KEY);
+    return raw ? JSON.parse(raw) : {};
+  } catch (err) {
+    return {};
+  }
+}
+
+function savePrefs(patch) {
+  if (typeof localStorage === 'undefined') return;
+  try {
+    const current = loadPrefs();
+    Object.assign(current, patch);
+    localStorage.setItem(PREFS_KEY, JSON.stringify(current));
+  } catch (err) {
+    // A full or unreadable store is not worth crashing over.
+  }
+}
 
 function byId(id) {
   return document.getElementById(id);
@@ -79,13 +111,18 @@ function updateActionState() {
     if (btn.dataset.viewOnly === 'true') return;
     const needsDevice = btn.dataset.needsDevice === 'true';
     let disabled = (needsDevice && !deviceChosen) || state.busy;
-    if (btn.id === 'city-run-stop-button') {
+    if (btn.id === 'city-run-stop-button' ||
+        btn.id === 'city-run-pause-button') {
       disabled = disabled || !state.cityRunRunning;
     }
     if (btn.id === 'go-to-button') {
       // Go to needs a real point in the panel: a pinned search result,
       // pasted coordinates or a map click.
-      disabled = disabled || !state.searchPin;
+      disabled = disabled || !(state.searchPin ||
+        parseCoordinates(byId('search-input').value));
+    }
+    if (btn.id === 'save-position') {
+      disabled = disabled || !state.devicePosition;
     }
     btn.disabled = disabled;
   });
@@ -123,6 +160,24 @@ function deviceLabel(device) {
   return parts.join(' - ');
 }
 
+// Connected, booted devices sort first: they are the ones a run or a Go
+// can actually reach. The sort is stable, so devices without the state
+// fields keep their backend order.
+
+function deviceSortRank(device) {
+  const connected = device.connection_state === 'connected';
+  const booted = device.boot_state === 'booted';
+  if (connected && booted) return 0;
+  if (connected || booted) return 1;
+  return 2;
+}
+
+function sortDevices(devices) {
+  return devices.slice().sort(function (a, b) {
+    return deviceSortRank(a) - deviceSortRank(b);
+  });
+}
+
 function renderDevices() {
   const select = byId('device-select');
   select.textContent = '';
@@ -136,7 +191,8 @@ function renderDevices() {
     return;
   }
   select.disabled = false;
-  state.devices.forEach(function (device) {
+  const ordered = sortDevices(state.devices);
+  ordered.forEach(function (device) {
     const option = document.createElement('option');
     option.value = device.udid;
     option.textContent = deviceLabel(device);
@@ -146,8 +202,9 @@ function renderDevices() {
     return d.udid === state.selectedUdid;
   });
   // Every device-scoped button (Clear included) stays disabled without a
-  // selection, so the first device is picked until the user chooses one.
-  if (!stillThere) state.selectedUdid = state.devices[0].udid;
+  // selection, so the first (most usable) device is picked until the
+  // user chooses one.
+  if (!stillThere) state.selectedUdid = ordered[0].udid;
   select.value = state.selectedUdid || '';
 }
 
@@ -183,11 +240,26 @@ function refreshDevices() {
 function renderLocations() {
   const table = byId('location-table');
   table.textContent = '';
-  byId('no-locations').classList.toggle('hidden', state.locations.length > 0);
-  sortedLocations().forEach(function (location) {
+  const visible = visibleLocations();
+  byId('no-locations').classList.toggle('hidden', visible.length > 0);
+  visible.forEach(function (location) {
     table.appendChild(locationRow(location));
   });
   updateSortHeaders();
+}
+
+// The filter box narrows the table by a name or timezone substring;
+// the stored order never changes.
+
+function visibleLocations() {
+  const filterInput = byId('location-filter');
+  const filter = filterInput && filterInput.value
+    ? String(filterInput.value).trim().toLowerCase() : '';
+  if (!filter) return sortedLocations();
+  return sortedLocations().filter(function (location) {
+    return String(location.name || '').toLowerCase().indexOf(filter) !== -1 ||
+      String(location.timezone || '').toLowerCase().indexOf(filter) !== -1;
+  });
 }
 
 // Sort is a view concern: the stored order never changes, and a chosen
@@ -221,6 +293,7 @@ function toggleSort(key) {
   }
   renderLocations();
   updateActionState();
+  savePrefs({ sortKey: state.sortKey, sortAscending: state.sortAscending });
 }
 
 function updateSortHeaders() {
@@ -277,6 +350,7 @@ function locationRow(location) {
     ? editActions(fields, location)
     : locationActions(location));
   tr.appendChild(actionsCell);
+  if (editing) wireEditKeys(fields, location);
   // Clicking a row zooms the map to that location; the buttons and the
   // edit fields in the row are not row clicks, and an open edit keeps
   // the view still.
@@ -354,6 +428,22 @@ function editActions(fields, location) {
   cancelButton.addEventListener('click', cancelEdit);
   actions.appendChild(cancelButton);
   return actions;
+}
+
+// Enter saves the edited row and Escape cancels it, mirroring the two
+// buttons; the document-level Escape handler stays as the fallback.
+
+function wireEditKeys(fields, location) {
+  ['name', 'latitude', 'longitude'].forEach(function (field) {
+    fields[field].addEventListener('keydown', function (event) {
+      if (event.key === 'Enter') {
+        if (event.preventDefault) event.preventDefault();
+        saveEdit(fields, location);
+      } else if (event.key === 'Escape') {
+        cancelEdit();
+      }
+    });
+  });
 }
 
 function saveEdit(fields, location) {
@@ -752,6 +842,21 @@ function applyLocation(location) {
   });
 }
 
+// The footer button turns the device's live position into a named pin,
+// ready to be typed over and saved as a location.
+
+function saveDevicePosition() {
+  if (!state.devicePosition) {
+    setStatus('Set a location on the device first.', 'error');
+    return;
+  }
+  pinSearchResult({
+    name: 'Device position',
+    latitude: state.devicePosition.latitude,
+    longitude: state.devicePosition.longitude,
+  }, DEVICE_ZOOM);
+}
+
 function clearSimulatedLocation() {
   const device = selectedDevice();
   if (!device) {
@@ -768,6 +873,7 @@ function clearSimulatedLocation() {
       }
       state.lastAppliedId = null;
       clearDeviceTrail();
+      clearPlannedRoute();
       setStatus('Cleared simulated location on ' + device.name + '.', 'success');
       return reloadLocations().then(refreshDevicePosition);
     });
@@ -847,9 +953,16 @@ function initMap() {
       maxZoom: 19,
     });
   });
-  layers.street.addTo(map);
+  // The last base layer the user picked survives reloads.
+  const prefs = loadPrefs();
+  const initialLayer = prefs.tileLayer && TILE_LAYERS[prefs.tileLayer]
+    ? prefs.tileLayer : 'street';
+  layers[initialLayer].addTo(map);
   // Expanded, so the control needs no icon image asset.
   L.control.layers(layers, null, { collapsed: false }).addTo(map);
+  map.on('baselayerchange', function (event) {
+    savePrefs({ tileLayer: event.name });
+  });
   map.addControl(new LocateControl());
   markerLayer = L.layerGroup().addTo(map);
   map.setView([0, 0], 2);
@@ -1038,6 +1151,7 @@ function toggleMap() {
   const button = byId('map-toggle');
   button.textContent = collapsed ? 'Show map' : 'Hide map';
   button.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
+  savePrefs({ mapCollapsed: collapsed });
   if (!collapsed) {
     map.invalidateSize();
     if (pendingMapRefit) {
@@ -1062,9 +1176,12 @@ function setDevicePosition(position) {
 }
 
 function refreshDevicePosition() {
-  return call('device_position').then(function (result) {
-    if (result.ok) setDevicePosition(result.data);
-  });
+  const device = selectedDevice();
+  return call('device_position', device ? device.udid : null).then(
+    function (result) {
+      if (result.ok) setDevicePosition(result.data);
+    }
+  );
 }
 
 function renderDeviceMarker() {
@@ -1118,6 +1235,35 @@ function extendDeviceTrail(latlng) {
   }).addTo(map);
 }
 
+// The planned route ahead of the device: a solid green line while the
+// run follows roads toward its destination. Cleared when the run stops,
+// wanders, or the simulated location is cleared.
+let plannedRoute = null;
+
+function updatePlannedRoute(data) {
+  if (!map) return;
+  const points = (data && data.planned_path) || [];
+  if (!points.length) {
+    clearPlannedRoute();
+    return;
+  }
+  if (!plannedRoute) {
+    plannedRoute = L.polyline(points, {
+      className: 'planned-route',
+      interactive: false,
+    }).addTo(map);
+  } else {
+    plannedRoute.setLatLngs(points);
+  }
+}
+
+function clearPlannedRoute() {
+  if (plannedRoute) {
+    map.removeLayer(plannedRoute);
+    plannedRoute = null;
+  }
+}
+
 // A new run restarts the trail from the run's start position; the
 // device marker pulses while the run is active.
 
@@ -1146,6 +1292,37 @@ function trackDeviceOnStatus(data) {
 // start-from picker: the run always starts from the position the app
 // last set, which only the backend knows.
 
+// Destination-based run: the pinned point becomes the target the route
+// leads to; without one the simulation wanders freely.
+
+function onDestinationToggle() {
+  if (state.runDestination) {
+    clearRunDestination();
+    return;
+  }
+  if (!state.searchPin) {
+    setStatus('Pin a point first (search or click the map).', 'error');
+    return;
+  }
+  state.runDestination = {
+    latitude: state.searchPin.latitude,
+    longitude: state.searchPin.longitude,
+  };
+  byId('city-run-dest').textContent = 'Destination: ' +
+    fmtCoord(state.runDestination.latitude) + ', ' +
+    fmtCoord(state.runDestination.longitude);
+  byId('city-run-dest-button').textContent = 'Clear destination';
+  updateActionState();
+}
+
+function clearRunDestination() {
+  state.runDestination = null;
+  byId('city-run-dest').textContent = 'No destination: free roam.';
+  byId('city-run-dest-button').textContent =
+    'Use pinned point as destination';
+  updateActionState();
+}
+
 function startCityRun() {
   const device = selectedDevice();
   if (!device) {
@@ -1157,9 +1334,16 @@ function startCityRun() {
     setStatus('Speed must be between 0.5 and 40 km/h.', 'error');
     return;
   }
+  const dest = state.runDestination;
+  const loop = Boolean(byId('city-run-loop') && byId('city-run-loop').checked);
   runBusy(function () {
     setStatus('Starting movement simulation on ' + device.name + '...', 'info');
-    return call('start_city_run', device.udid, String(speed)).then(function (result) {
+    return call(
+      'start_city_run', device.udid, String(speed),
+      dest ? String(dest.latitude) : null,
+      dest ? String(dest.longitude) : null,
+      loop
+    ).then(function (result) {
       if (!result.ok) {
         // Includes "no location set on the device": the simulation can
         // only start from a position the app set itself.
@@ -1167,6 +1351,8 @@ function startCityRun() {
         return;
       }
       state.cityRunRunning = Boolean(result.data.running);
+      state.cityRunPaused = false;
+      byId('city-run-pause-button').textContent = 'Pause';
       if (state.cityRunRunning && result.data.current) {
         beginDeviceTrail(result.data.current);
         setMapView([result.data.current.lat, result.data.current.lon],
@@ -1174,6 +1360,7 @@ function startCityRun() {
         followDevice = true;
       }
       updateCityRunLine(result.data);
+      updatePlannedRoute(result.data);
       updateActionState();
       if (result.data.error) {
         setStatus('Movement simulation failed: ' + result.data.error, 'error');
@@ -1193,12 +1380,64 @@ function stopCityRun() {
         return;
       }
       state.cityRunRunning = false;
+      state.cityRunPaused = false;
+      byId('city-run-pause-button').textContent = 'Pause';
       followDevice = false;
       trackDeviceOnStatus(result.data);
       updateCityRunLine(result.data);
+      clearPlannedRoute();
       setDevicePulse(false);
       updateActionState();
       setStatus('Movement simulation stopped.', 'success');
+    });
+  });
+}
+
+// Pause and resume freeze the run in place: the backend keeps the
+// elapsed time and distance, the frontend only flips the label.
+
+function toggleCityRunPause() {
+  const method = state.cityRunPaused ? 'resume_city_run' : 'pause_city_run';
+  runBusy(function () {
+    return call(method).then(function (result) {
+      if (!result.ok) {
+        setStatus(result.error, 'error');
+        return;
+      }
+      state.cityRunPaused = Boolean(result.data.paused);
+      byId('city-run-pause-button').textContent =
+        state.cityRunPaused ? 'Resume' : 'Pause';
+      updateCityRunLine(result.data);
+      updateActionState();
+      setStatus(
+        state.cityRunPaused ? 'Movement simulation paused.'
+          : 'Movement simulation resumed.',
+        'success'
+      );
+    });
+  });
+}
+
+// The speed field is live: the value is remembered for the next run and,
+// while a run is active, pushed to the backend right away.
+
+function onCityRunSpeedChange() {
+  const input = byId('city-run-speed');
+  savePrefs({ cityRunSpeed: input.value });
+  if (!state.cityRunRunning) return;
+  const speed = Number(input.value);
+  if (!isFinite(speed) || speed < 0.5 || speed > 40) {
+    setStatus('Speed must be between 0.5 and 40 km/h.', 'error');
+    return;
+  }
+  runBusy(function () {
+    return call('set_city_run_speed', String(speed)).then(function (result) {
+      if (!result.ok) {
+        setStatus(result.error, 'error');
+        return;
+      }
+      updateCityRunLine(result.data);
+      setStatus('Speed set to ' + speed + ' km/h.', 'success');
     });
   });
 }
@@ -1209,6 +1448,9 @@ function syncStoppedCityRun() {
   cancelDeviceFollow();
   if (!state.cityRunRunning) return;
   state.cityRunRunning = false;
+  state.cityRunPaused = false;
+  byId('city-run-pause-button').textContent = 'Pause';
+  clearPlannedRoute();
   setDevicePulse(false);
   updateActionState();
   call('city_run_status').then(function (statusResult) {
@@ -1224,11 +1466,15 @@ function pollCityRunStatus() {
     if (!result.ok || !state.cityRunRunning || state.busy) return;
     updateCityRunLine(result.data);
     trackDeviceOnStatus(result.data);
+    updatePlannedRoute(result.data);
     if (followDevice && result.data.current) {
       map.panTo([result.data.current.lat, result.data.current.lon]);
     }
     if (!result.data.running) {
       state.cityRunRunning = false;
+      state.cityRunPaused = false;
+      byId('city-run-pause-button').textContent = 'Pause';
+      clearPlannedRoute();
       followDevice = false;
       setDevicePulse(false);
       updateActionState();
@@ -1253,7 +1499,7 @@ function updateCityRunLine(data) {
   // The error text stays in the log panel: raw devicectl failures are
   // too long and too technical to read on this line.
   el.textContent = data.running
-    ? 'Running (' + mode + ') - ' + line
+    ? (data.paused ? 'Paused (' : 'Running (') + mode + ') - ' + line
     : 'Stopped at ' + line;
   el.classList.toggle('running', Boolean(data.running));
   el.classList.remove('hidden');
@@ -1323,6 +1569,32 @@ function onExternalLinkClick(event) {
 function onDeviceChange() {
   state.selectedUdid = byId('device-select').value || null;
   updateActionState();
+  syncDeviceSelection();
+}
+
+// A device switch drops the session highlight: the table's "current"
+// row only makes sense for the device it was set on. The new device's
+// applied position is recovered by matching a saved location.
+
+function syncDeviceSelection() {
+  state.lastAppliedId = null;
+  const device = selectedDevice();
+  if (!device) {
+    renderLocations();
+    return Promise.resolve();
+  }
+  return call('device_position', device.udid).then(function (result) {
+    if (result.ok && result.data) {
+      const position = result.data;
+      const match = state.locations.find(function (location) {
+        return location.latitude === position.latitude &&
+          location.longitude === position.longitude;
+      });
+      state.lastAppliedId = match ? match.id : null;
+    }
+    renderLocations();
+    return refreshDevicePosition();
+  });
 }
 
 function onAnyClick(event) {
@@ -1345,8 +1617,32 @@ function onAnyClick(event) {
   }
 }
 
+// Restore the persisted view preferences: sort, map state, tile layer
+// and the last simulation speed.
+
+function applyPrefs() {
+  const prefs = loadPrefs();
+  if (prefs.sortKey && ['name', 'latitude', 'longitude', 'timezone']
+      .indexOf(prefs.sortKey) !== -1) {
+    state.sortKey = prefs.sortKey;
+    state.sortAscending = prefs.sortAscending !== false;
+  }
+  const speed = Number(prefs.cityRunSpeed);
+  if (isFinite(speed) && speed >= 0.5 && speed <= 40) {
+    byId('city-run-speed').value = String(speed);
+  }
+  if (prefs.mapCollapsed === true) {
+    const panel = byId('map-panel');
+    if (panel) panel.classList.add('collapsed');
+    const button = byId('map-toggle');
+    button.textContent = 'Show map';
+    button.setAttribute('aria-expanded', 'false');
+  }
+}
+
 function init() {
   initMap();
+  applyPrefs();
   byId('open-log').addEventListener('click', openLogWindow);
   byId('map-toggle').addEventListener('click', toggleMap);
   window.addEventListener('resize', function () {
@@ -1359,7 +1655,13 @@ function init() {
   byId('go-to-button').addEventListener('click', goTo);
   byId('add-form').addEventListener('submit', addLocation);
   byId('clear-location').addEventListener('click', clearSimulatedLocation);
+  byId('save-position').addEventListener('click', saveDevicePosition);
+  byId('location-filter').addEventListener('input', renderLocations);
+  byId('search-input').addEventListener('input', updateActionState);
+  byId('city-run-dest-button').addEventListener('click', onDestinationToggle);
   byId('city-run-start-button').addEventListener('click', startCityRun);
+  byId('city-run-pause-button').addEventListener('click', toggleCityRunPause);
+  byId('city-run-speed').addEventListener('change', onCityRunSpeedChange);
   byId('city-run-stop-button').addEventListener('click', stopCityRun);
   document.querySelectorAll('.sort-header').forEach(function (btn) {
     btn.dataset.label = btn.textContent;

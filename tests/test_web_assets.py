@@ -201,7 +201,7 @@ def test_app_js_starts_the_run_from_the_backend_position():
     js = (WEB_DIR / "app.js").read_text(encoding="utf-8")
     assert "function renderCityRunStart" not in js
     assert "byId('city-run-start')" not in js
-    assert "call('start_city_run', device.udid, String(speed))" in js
+    assert "'start_city_run', device.udid, String(speed)" in js
 
 
 # Bug guard: the search button is a submit button inside #search-form; if
@@ -1338,3 +1338,304 @@ def test_collapsed_map_defers_set_view_until_expanded():
     result = run_app_js(statements)
     assert result["whileCollapsed"] == []
     assert result["afterOpen"] == [["invalidate"], ["setView", [35.0, 139.0], 16]]
+
+
+# --- section 1: destinations, pause, per-device state, ergonomics ------
+
+def test_sort_devices_puts_connected_booted_devices_first():
+    statements = (
+        js_page()
+        + "const devices = [\n"
+        + "  {udid: 'b'},\n"
+        + "  {udid: 'a', connection_state: 'connected', boot_state: 'booted'},\n"
+        + "  {udid: 'c', boot_state: 'booted'},\n"
+        + "  {udid: 'd', connection_state: 'connected', boot_state: 'booted'}];\n"
+        + "const order = sortDevices(devices).map(function (d) {\n"
+        + "  return d.udid;});\n"
+        + "console.log(JSON.stringify({order: order}));"
+    )
+    result = run_app_js(statements)
+    # Rank 0 (connected and booted) first, stable; rank 1 (either state)
+    # next; devices without state fields keep the backend order last.
+    assert result["order"] == ["a", "d", "c", "b"]
+
+
+def test_go_to_button_enables_on_typed_coordinates():
+    statements = (
+        js_page()
+        + "const goBtn = {id: 'go-to-button',\n"
+        + "  dataset: {needsDevice: 'true'}, disabled: true};\n"
+        + "document.querySelectorAll = function () { return [goBtn]; };\n"
+        + "state.selectedUdid = 'u';\n"
+        + "byId('search-input').value = '35.68, 139.76';\n"
+        + "updateActionState();\n"
+        + "const withCoords = goBtn.disabled;\n"
+        + "byId('search-input').value = '';\n"
+        + "updateActionState();\n"
+        + "console.log(JSON.stringify({\n"
+        + "  withCoords: withCoords, empty: goBtn.disabled}));"
+    )
+    result = run_app_js(statements)
+    # Typed coordinates count as a real point, so Go enables without a pin.
+    assert result == {"withCoords": False, "empty": True}
+
+
+def test_location_filter_narrows_the_table():
+    statements = (
+        js_page(TABLE_STUB + ",\n  'location-filter': el()")
+        + "state.locations = [" + LOC_ROW_A + ",\n  " + LOC_ROW_B + "];\n"
+        + "function rowIds() {\n"
+        + "  return byId('location-table').rows.map(function (r) {\n"
+        + "    return r.dataset.id;});\n"
+        + "}\n"
+        + "renderLocations();\n"
+        + "const all = rowIds();\n"
+        + "byId('location-filter').value = 'a';\n"
+        + "renderLocations();\n"
+        + "const byName = rowIds();\n"
+        + "byId('location-filter').value = ' x ';\n"
+        + "renderLocations();\n"
+        + "const byTimezone = rowIds();\n"
+        + "byId('location-filter').value = 'zzz';\n"
+        + "renderLocations();\n"
+        + "console.log(JSON.stringify({\n"
+        + "  all: all, byName: byName, byTimezone: byTimezone,\n"
+        + "  none: rowIds()}));"
+    )
+    result = run_app_js(statements)
+    assert result["all"] == ["a", "b"]
+    assert result["byName"] == ["a"]
+    # Both rows live in timezone 'X'; the filter trims surrounding space.
+    assert result["byTimezone"] == ["a", "b"]
+    assert result["none"] == []
+
+
+def test_edit_fields_save_on_enter_and_cancel_on_escape():
+    statements = (
+        js_page()
+        + "const calls = [];\n"
+        + "window.pywebview = {api: {\n"
+        + "  update_location: function () {\n"
+        + "    calls.push(Array.prototype.slice.call(arguments));\n"
+        + "    return Promise.resolve({ok: true});\n"
+        + "  },\n"
+        + "  list_locations: function () {\n"
+        + "    return Promise.resolve({ok: true, data: []});\n"
+        + "  }}};\n"
+        + "function keyField(value) {\n"
+        + "  const field = {value: value, handlers: {}};\n"
+        + "  field.addEventListener = function (type, fn) {\n"
+        + "    field.handlers[type] = fn;\n"
+        + "  };\n"
+        + "  return field;\n"
+        + "}\n"
+        + "const fields = {name: keyField('Home'),\n"
+        + "  latitude: keyField('35.6'), longitude: keyField('139.7')};\n"
+        + "const location = {id: 'loc-1', name: 'Home'};\n"
+        + "wireEditKeys(fields, location);\n"
+        + "state.editingId = 'loc-1';\n"
+        + "fields.name.handlers.keydown({key: 'Escape'});\n"
+        + "const afterEscape = state.editingId;\n"
+        + "state.editingId = 'loc-1';\n"
+        + "fields.latitude.handlers.keydown({\n"
+        + "  key: 'Enter', preventDefault: function () {}});\n"
+        + "setTimeout(function () {\n"
+        + "  console.log(JSON.stringify({\n"
+        + "    afterEscape: afterEscape, calls: calls}));\n"
+        + "}, 0);"
+    )
+    result = run_app_js(statements)
+    assert result["afterEscape"] is None
+    assert result["calls"] == [["loc-1", "Home", 35.6, 139.7]]
+
+
+def test_save_device_position_pins_the_live_point():
+    statements = (
+        js_page()
+        + "state.devicePosition = {latitude: 35.5, longitude: 139.5};\n"
+        + "saveDevicePosition();\n"
+        + "const pin = state.searchPin;\n"
+        + "const nameValue = byId('name').value;\n"
+        + "state.devicePosition = null;\n"
+        + "saveDevicePosition();\n"
+        + "console.log(JSON.stringify({\n"
+        + "  pin: pin, nameValue: nameValue, error: logLatest()}));"
+    )
+    result = run_app_js(statements)
+    assert result["pin"] == {"name": "Device position",
+                             "latitude": 35.5, "longitude": 139.5}
+    assert result["nameValue"] == "Device position"
+    assert result["error"] == "Set a location on the device first."
+
+
+def test_destination_toggle_uses_and_clears_the_pin():
+    statements = (
+        js_page("'city-run-dest': el(), 'city-run-dest-button': el()")
+        + "onDestinationToggle();\n"
+        + "const withoutPin = state.runDestination;\n"
+        + "const errorText = logLatest();\n"
+        + "state.searchPin = {latitude: 35.5, longitude: 139.5};\n"
+        + "onDestinationToggle();\n"
+        + "const dest = state.runDestination;\n"
+        + "const destText = byId('city-run-dest').textContent;\n"
+        + "const buttonText = byId('city-run-dest-button').textContent;\n"
+        + "onDestinationToggle();\n"
+        + "console.log(JSON.stringify({\n"
+        + "  withoutPin: withoutPin, errorText: errorText, dest: dest,\n"
+        + "  destText: destText, buttonText: buttonText,\n"
+        + "  cleared: state.runDestination,\n"
+        + "  clearedText: byId('city-run-dest').textContent}));"
+    )
+    result = run_app_js(statements)
+    assert result["withoutPin"] is None
+    assert result["errorText"] == "Pin a point first (search or click the map)."
+    assert result["dest"] == {"latitude": 35.5, "longitude": 139.5}
+    assert result["destText"] == "Destination: 35.5000, 139.5000"
+    assert result["buttonText"] == "Clear destination"
+    assert result["cleared"] is None
+    assert result["clearedText"] == "No destination: free roam."
+
+
+def test_pause_and_resume_flip_the_button_and_state():
+    statements = (
+        js_page("'city-run-status': el(), 'city-run-pause-button': el()")
+        + "state.cityRunRunning = true;\n"
+        + "const calls = [];\n"
+        + "window.pywebview = {api: {\n"
+        + "  pause_city_run: function () {\n"
+        + "    calls.push('pause');\n"
+        + "    return Promise.resolve({ok: true, data: {paused: true,\n"
+        + "      running: true, current: {lat: 35.0, lon: 139.0},\n"
+        + "      distance_m: 10, elapsed_s: 5, following_roads: true}});\n"
+        + "  },\n"
+        + "  resume_city_run: function () {\n"
+        + "    calls.push('resume');\n"
+        + "    return Promise.resolve({ok: true, data: {paused: false,\n"
+        + "      running: true, current: {lat: 35.0, lon: 139.0},\n"
+        + "      distance_m: 10, elapsed_s: 5, following_roads: true}});\n"
+        + "  }}};\n"
+        + "toggleCityRunPause();\n"
+        + "setTimeout(function () {\n"
+        + "  const paused = {flag: state.cityRunPaused,\n"
+        + "    label: byId('city-run-pause-button').textContent,\n"
+        + "    line: byId('city-run-status').textContent};\n"
+        + "  toggleCityRunPause();\n"
+        + "  setTimeout(function () {\n"
+        + "    console.log(JSON.stringify({calls: calls, paused: paused,\n"
+        + "      resumed: {flag: state.cityRunPaused,\n"
+        + "        label: byId('city-run-pause-button').textContent,\n"
+        + "        line: byId('city-run-status').textContent}}));\n"
+        + "  }, 0);\n"
+        + "}, 0);"
+    )
+    result = run_app_js(statements)
+    assert result["calls"] == ["pause", "resume"]
+    assert result["paused"]["flag"] is True
+    assert result["paused"]["label"] == "Resume"
+    assert result["paused"]["line"].startswith("Paused (following roads)")
+    assert result["resumed"]["flag"] is False
+    assert result["resumed"]["label"] == "Pause"
+    assert result["resumed"]["line"].startswith("Running (following roads)")
+
+
+def test_planned_route_line_tracks_and_clears():
+    statements = (
+        js_page()
+        + "const lines = [];\n"
+        + "const removed = [];\n"
+        + "L.polyline = function (points, opts) {\n"
+        + "  const line = {points: points.slice(), opts: opts,\n"
+        + "    setLatLngs: function (pts) { line.points = pts.slice(); },\n"
+        + "    addTo: function () { return line; }};\n"
+        + "  lines.push(line);\n"
+        + "  return line;\n"
+        + "};\n"
+        + "map.removeLayer = function (layer) { removed.push(layer); };\n"
+        + "updatePlannedRoute({planned_path: [[35.0, 139.0], [35.001, 139.001]]});\n"
+        + "const created = lines.length;\n"
+        + "const opts = lines.length ? lines[0].opts : null;\n"
+        + "updatePlannedRoute({planned_path: [[35.0, 139.0], [35.002, 139.002]]});\n"
+        + "const updated = lines.length ? lines[0].points : [];\n"
+        + "updatePlannedRoute({planned_path: []});\n"
+        + "const cleared = {lines: lines.length, removed: removed.length,\n"
+        + "  route: plannedRoute === null};\n"
+        + "updatePlannedRoute({});\n"
+        + "console.log(JSON.stringify({created: created, opts: opts,\n"
+        + "  updated: updated, cleared: cleared, afterEmpty: lines.length}));"
+    )
+    result = run_app_js(statements)
+    assert result["created"] == 1
+    assert result["opts"]["className"] == "planned-route"
+    assert result["updated"] == [[35.0, 139.0], [35.002, 139.002]]
+    assert result["cleared"] == {"lines": 1, "removed": 1, "route": True}
+    # An empty or missing path never creates a second polyline.
+    assert result["afterEmpty"] == 1
+
+
+def test_city_run_speed_change_pushes_only_while_running():
+    statements = (
+        js_page("'city-run-speed': el({value: '20'}),\n"
+                "  'city-run-status': el()")
+        + "const calls = [];\n"
+        + "window.pywebview = {api: {\n"
+        + "  set_city_run_speed: function (speed) {\n"
+        + "    calls.push(speed);\n"
+        + "    return Promise.resolve({ok: true, data: {running: true,\n"
+        + "      current: {lat: 35.0, lon: 139.0}, distance_m: 5,\n"
+        + "      elapsed_s: 3, following_roads: false, paused: false}});\n"
+        + "  }}};\n"
+        + "onCityRunSpeedChange();\n"
+        + "const idleCalls = calls.length;\n"
+        + "state.cityRunRunning = true;\n"
+        + "onCityRunSpeedChange();\n"
+        + "setTimeout(function () {\n"
+        + "  console.log(JSON.stringify({calls: calls, idleCalls: idleCalls}));\n"
+        + "}, 0);"
+    )
+    result = run_app_js(statements)
+    # Not running: the value is only remembered for the next run.
+    assert result["idleCalls"] == 0
+    assert result["calls"] == ["20"]
+
+
+def test_sync_device_selection_recovers_the_highlight():
+    statements = (
+        js_page(TABLE_STUB)
+        + DEVICE_MARKER_STUBS
+        + "state.devices = [{name: 'd', udid: 'u1'}];\n"
+        + "state.selectedUdid = 'u1';\n"
+        + "state.locations = [" + LOC_ROW_A + "];\n"
+        + "window.pywebview = {api: {\n"
+        + "  device_position: function () {\n"
+        + "    return Promise.resolve({ok: true,\n"
+        + "      data: {latitude: 1, longitude: 2}});\n"
+        + "  }}};\n"
+        + "state.lastAppliedId = 'a';\n"
+        + "syncDeviceSelection();\n"
+        + "setTimeout(function () {\n"
+        + "  console.log(JSON.stringify({\n"
+        + "    highlight: state.lastAppliedId,\n"
+        + "    devicePos: state.devicePosition}));\n"
+        + "}, 0);"
+    )
+    result = run_app_js(statements)
+    # The device position matches saved location 'a', so the highlight
+    # comes back after a device switch, and the marker data loads.
+    assert result["highlight"] == "a"
+    assert result["devicePos"] == {"latitude": 1, "longitude": 2}
+
+
+def test_section_one_controls_exist_without_speed_presets():
+    html = (WEB_DIR / "index.html").read_text(encoding="utf-8")
+    for marker in ('id="city-run-loop"', 'id="city-run-dest-button"',
+                   'id="city-run-pause-button"', 'id="location-filter"',
+                   'id="save-position"'):
+        assert marker in html
+    # Speed is a live number field; there are no preset buttons.
+    assert "data-speed" not in html
+    css = (WEB_DIR / "style.css").read_text(encoding="utf-8")
+    assert ".leaflet-bar a" in css
+    assert ".planned-route" in css
+    log = (WEB_DIR / "log.html").read_text(encoding="utf-8")
+    assert "prefers-color-scheme: light" in log
+    assert 'id="autoscroll"' in log

@@ -46,6 +46,25 @@ def leg_distance_m(speed_kmh, rng):
     return max(LEG_MIN_M, min(LEG_MAX_M, base * (1.0 + jitter)))
 
 
+def _request_route(url, fetch_json):
+    """Fetch one OSRM route; return [(lat, lon), ...] or None.
+
+    None covers every failure mode (network error, HTTP error, malformed
+    response, a route with fewer than two points).
+    """
+    try:
+        payload = fetch_json(url, {"User-Agent": USER_AGENT})
+        coordinates = payload["routes"][0]["geometry"]["coordinates"]
+        # OSRM geojson is [lon, lat]; the player works in (lat, lon).
+        points = [(float(lat), float(lon)) for lon, lat in coordinates]
+    except Exception as exc:
+        _LOGGER.warning("route planning failed: %s", exc)
+        return None
+    if len(points) < 2:
+        return None
+    return points
+
+
 def plan_leg(latitude, longitude, rng, fetch_json, speed_kmh=10.0):
     """Plan one leg of road following from the given position.
 
@@ -62,14 +81,19 @@ def plan_leg(latitude, longitude, rng, fetch_json, speed_kmh=10.0):
         f"{dest_lon:.6f},{dest_lat:.6f}"
         "?overview=full&geometries=geojson"
     )
-    try:
-        payload = fetch_json(url, {"User-Agent": USER_AGENT})
-        coordinates = payload["routes"][0]["geometry"]["coordinates"]
-        # OSRM geojson is [lon, lat]; the player works in (lat, lon).
-        points = [(float(lat), float(lon)) for lon, lat in coordinates]
-    except Exception as exc:
-        _LOGGER.warning("route planning failed: %s", exc)
-        return None
-    if len(points) < 2:
-        return None
-    return points
+    return _request_route(url, fetch_json)
+
+
+def plan_route(latitude, longitude, dest_latitude, dest_longitude, fetch_json):
+    """Plan a road route between two points.
+
+    Returns the route as a list of (lat, lon) points, or None when the
+    request fails in any way; a destination run then moves toward the
+    destination in a straight line for that leg.
+    """
+    url = (
+        f"{OSRM_BASE_URL}/{longitude:.6f},{latitude:.6f};"
+        f"{dest_longitude:.6f},{dest_latitude:.6f}"
+        "?overview=full&geometries=geojson"
+    )
+    return _request_route(url, fetch_json)

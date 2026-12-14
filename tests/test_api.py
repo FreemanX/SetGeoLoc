@@ -340,6 +340,7 @@ class FakeCityRun:
 
     def __init__(self):
         self.calls = []
+        self.start_options = {"dest": None, "loop": False}
         self.status_result = {
             "running": False,
             "start": None,
@@ -350,12 +351,25 @@ class FakeCityRun:
             "error": None,
         }
 
-    def start(self, udid, latitude, longitude, speed_kmh):
+    def start(self, udid, latitude, longitude, speed_kmh, dest=None, loop=False):
         self.calls.append(("start", udid, latitude, longitude, speed_kmh))
+        self.start_options = {"dest": dest, "loop": loop}
         self.status_result = {**self.status_result, "running": True}
 
     def stop(self):
         self.calls.append(("stop",))
+
+    def pause(self):
+        self.calls.append(("pause",))
+        self.status_result = {**self.status_result, "paused": True}
+
+    def resume(self):
+        self.calls.append(("resume",))
+        self.status_result = {**self.status_result, "paused": False}
+
+    def set_speed(self, speed_kmh):
+        self.calls.append(("set_speed", speed_kmh))
+        self.status_result = {**self.status_result, "speed_kmh": speed_kmh}
 
     def status(self):
         return dict(self.status_result)
@@ -376,6 +390,8 @@ def test_city_run_status_before_any_run_is_idle(tmp_path):
             "elapsed_s": 0.0,
             "speed_kmh": None,
             "following_roads": False,
+            "paused": False,
+            "planned_path": [],
             "error": None,
         },
     }
@@ -746,7 +762,8 @@ def test_timed_out_city_run_step_cannot_overwrite_cleared_position(tmp_path):
         join_timeout=0.05,
     )
     with api._position_lock:
-        api._last_applied = (35.0, 139.0)
+        api._last_applied = {UDID: (35.0, 139.0)}
+        api._last_udid = UDID
 
     api.start_city_run(UDID, "10")
     assert entered.wait(timeout=2.0)
@@ -797,3 +814,122 @@ def test_open_log_window_reuses_existing_open_window(tmp_path, monkeypatch):
     assert api.open_log_window()["ok"] is True
     assert len(created) == 1
     assert len(shown) == 2
+
+
+def test_start_city_run_passes_destination_and_loop_to_the_player(tmp_path):
+    city_run = FakeCityRun()
+    api = make_api(tmp_path, city_run=city_run)
+    set_a_location(api, lat="35.0", lon="139.0")
+
+    result = api.start_city_run(UDID, "10", "35.6762", "139.6503", True)
+
+    assert result["ok"] is True
+    assert city_run.start_options == {"dest": (35.6762, 139.6503), "loop": True}
+
+
+def test_start_city_run_without_destination_keeps_the_plain_call_shape(tmp_path):
+    city_run = FakeCityRun()
+    api = make_api(tmp_path, city_run=city_run)
+    set_a_location(api, lat="35.0", lon="139.0")
+
+    result = api.start_city_run(UDID, "10")
+
+    assert result["ok"] is True
+    assert city_run.start_options == {"dest": None, "loop": False}
+
+
+def test_start_city_run_rejects_a_half_given_destination(tmp_path):
+    city_run = FakeCityRun()
+    api = make_api(tmp_path, city_run=city_run)
+    set_a_location(api)
+
+    for kwargs in ({"dest_latitude": "35.6"}, {"dest_longitude": "139.6"}):
+        result = api.start_city_run(UDID, "10", **kwargs)
+
+        assert result["ok"] is False
+        assert "Destination" in result["error"]
+
+    assert not any(call[0] == "start" for call in city_run.calls)
+
+
+def test_start_city_run_rejects_an_invalid_destination(tmp_path):
+    city_run = FakeCityRun()
+    api = make_api(tmp_path, city_run=city_run)
+    set_a_location(api)
+
+    result = api.start_city_run(UDID, "10", "95", "139.0")
+
+    assert result["ok"] is False
+    assert not any(call[0] == "start" for call in city_run.calls)
+
+
+def test_start_city_run_needs_the_position_of_the_same_device(tmp_path):
+    # Another device's position must not start a run for this device.
+    city_run = FakeCityRun()
+    api = make_api(tmp_path, city_run=city_run)
+    location_id = api.add_location("spot", "35.0", "139.0")["data"]["id"]
+    assert api.set_location("udid-other", location_id)["ok"] is True
+
+    result = api.start_city_run(UDID, "10")
+
+    assert result["ok"] is False
+    assert "Set a location first" in result["error"]
+
+
+def test_device_position_is_per_device(tmp_path):
+    api = make_api(tmp_path)
+    location_a = api.add_location("A", "35.0", "139.0")["data"]["id"]
+    location_b = api.add_location("B", "34.0", "138.0")["data"]["id"]
+    api.set_location("udid-a", location_a)
+    api.set_location("udid-b", location_b)
+
+    assert api.device_position("udid-a")["data"] == {
+        "latitude": 35.0, "longitude": 139.0}
+    assert api.device_position("udid-b")["data"] == {
+        "latitude": 34.0, "longitude": 138.0}
+    # Without a udid: the most recently set device.
+    assert api.device_position()["data"] == {"latitude": 34.0, "longitude": 138.0}
+    assert api.device_position("udid-unknown")["data"] is None
+
+
+def test_clear_location_only_forgets_that_device(tmp_path):
+    api = make_api(tmp_path)
+    location_a = api.add_location("A", "35.0", "139.0")["data"]["id"]
+    location_b = api.add_location("B", "34.0", "138.0")["data"]["id"]
+    api.set_location("udid-a", location_a)
+    api.set_location("udid-b", location_b)
+
+    api.clear_location("udid-b")
+
+    assert api.device_position("udid-b")["data"] is None
+    assert api.device_position("udid-a")["data"] == {
+        "latitude": 35.0, "longitude": 139.0}
+    # The no-argument record moved to the device that still has a position.
+    assert api.device_position()["data"] == {"latitude": 35.0, "longitude": 139.0}
+
+
+def test_pause_and_resume_city_run_delegate_to_the_player(tmp_path):
+    city_run = FakeCityRun()
+    api = make_api(tmp_path, city_run=city_run)
+
+    paused = api.pause_city_run()
+    assert paused["ok"] is True
+    assert city_run.calls[-1] == ("pause",)
+
+    resumed = api.resume_city_run()
+    assert resumed["ok"] is True
+    assert city_run.calls[-1] == ("resume",)
+
+
+def test_set_city_run_speed_validates_and_delegates(tmp_path):
+    city_run = FakeCityRun()
+    api = make_api(tmp_path, city_run=city_run)
+
+    result = api.set_city_run_speed("20")
+    assert result["ok"] is True
+    assert city_run.calls[-1] == ("set_speed", 20.0)
+
+    for bad in ("0", "41", "abc"):
+        result = api.set_city_run_speed(bad)
+        assert result["ok"] is False, bad
+        assert "Speed" in result["error"], bad

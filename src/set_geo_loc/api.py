@@ -76,12 +76,14 @@ class Api:
         self._now = now or timezones.default_now
         self._fetch_json = fetch_json or _urllib_fetch_json
         self._opener = opener if opener is not None else webbrowser.open
-        # The last position this app successfully set. devicectl cannot
-        # report a device's active simulation or real GPS position, so the
+        # The positions this app last successfully set, per device udid,
+        # plus the most recently set device. devicectl cannot report a
+        # device's active simulation or real GPS position, so the
         # movement simulation can only start from a position the app set
         # itself (and cleared positions are forgotten).
         self._position_lock = threading.Lock()
-        self._last_applied = None
+        self._last_applied = {}
+        self._last_udid = None
         # Guards against a timed-out CityRun thread finishing a devicectl
         # call after set_location/set_coordinates/clear_location stopped it.
         self._accept_sim_position = False
@@ -90,6 +92,9 @@ class Api:
             set_position=self._set_simulated_position,
             plan_leg=lambda lat, lon, rng, speed: routing.plan_leg(
                 lat, lon, rng, self._fetch_json, speed_kmh=speed
+            ),
+            plan_dest=lambda lat, lon, dlat, dlon, speed: routing.plan_route(
+                lat, lon, dlat, dlon, self._fetch_json
             ),
         )
 
@@ -177,7 +182,8 @@ class Api:
                 udid, record["latitude"], record["longitude"], runner=self._runner
             )
             with self._position_lock:
-                self._last_applied = (record["latitude"], record["longitude"])
+                self._last_applied[udid] = (record["latitude"], record["longitude"])
+                self._last_udid = udid
             return _ok({"name": record["name"]})
         except Exception as exc:
             return _fail(exc)
@@ -197,7 +203,8 @@ class Api:
                 udid, lat, lon, runner=self._runner
             )
             with self._position_lock:
-                self._last_applied = (lat, lon)
+                self._last_applied[udid] = (lat, lon)
+                self._last_udid = udid
             return _ok()
         except Exception as exc:
             return _fail(exc)
@@ -211,7 +218,11 @@ class Api:
             self._city_run.stop()
             devicectl.clear_location(udid, runner=self._runner)
             with self._position_lock:
-                self._last_applied = None
+                self._last_applied.pop(udid, None)
+                if self._last_udid == udid:
+                    # The no-argument record follows the most recent
+                    # device that still has a position.
+                    self._last_udid = next(iter(self._last_applied), None)
             return _ok()
         except Exception as exc:
             return _fail(exc)
@@ -259,25 +270,68 @@ class Api:
         except Exception as exc:
             return _fail(f"Place search failed: {exc}")
 
-    def start_city_run(self, udid, speed_kmh):
+    def start_city_run(self, udid, speed_kmh, dest_latitude=None,
+                       dest_longitude=None, loop=False):
         """Start the movement simulation from the last applied position.
 
         There is no start-from argument on purpose: devicectl cannot report
         the device's active simulation or real GPS position, so the only
-        meaningful start is the position this app set last.
+        meaningful start is the position this app set last. With a
+        destination, the run follows planned roads toward it and stops on
+        arrival (or loops back to the start when loop is set).
         """
         with self._position_lock:
-            last_applied = self._last_applied
+            last_applied = self._last_applied.get(udid)
         if last_applied is None:
             return _fail("No location set on the device. Set a location first.")
         try:
             speed = _to_ranged_float(
                 speed_kmh, "Speed (km/h)", SPEED_MIN_KMH, SPEED_MAX_KMH
             )
+            dest = None
+            if dest_latitude is not None or dest_longitude is not None:
+                if dest_latitude is None or dest_longitude is None:
+                    return _fail("Destination needs both latitude and longitude.")
+                dest_lat = _to_float(dest_latitude, "Destination latitude")
+                dest_lon = _to_float(dest_longitude, "Destination longitude")
+                validate_coordinates(dest_lat, dest_lon)
+                dest = (dest_lat, dest_lon)
             latitude, longitude = last_applied
             with self._position_lock:
                 self._accept_sim_position = True
-            self._city_run.start(udid, latitude, longitude, speed)
+            if dest is None and not loop:
+                self._city_run.start(udid, latitude, longitude, speed)
+            else:
+                self._city_run.start(
+                    udid, latitude, longitude, speed, dest=dest, loop=loop
+                )
+            return _ok(self._city_run.status())
+        except Exception as exc:
+            return _fail(exc)
+
+    def pause_city_run(self):
+        """Freeze the active run: position and elapsed time stop."""
+        try:
+            self._city_run.pause()
+            return _ok(self._city_run.status())
+        except Exception as exc:
+            return _fail(exc)
+
+    def resume_city_run(self):
+        """Continue a paused run; paused time is not counted."""
+        try:
+            self._city_run.resume()
+            return _ok(self._city_run.status())
+        except Exception as exc:
+            return _fail(exc)
+
+    def set_city_run_speed(self, speed_kmh):
+        """Change the run speed live; distance and elapsed time continue."""
+        try:
+            speed = _to_ranged_float(
+                speed_kmh, "Speed (km/h)", SPEED_MIN_KMH, SPEED_MAX_KMH
+            )
+            self._city_run.set_speed(speed)
             return _ok(self._city_run.status())
         except Exception as exc:
             return _fail(exc)
@@ -297,15 +351,20 @@ class Api:
         except Exception as exc:
             return _fail(exc)
 
-    def device_position(self):
-        """The position this app last set on the device, or None.
+    def device_position(self, udid=None):
+        """The position this app last set on a device, or None.
 
-        devicectl cannot report a device's active position, so this is
-        the app's own record: set by set_location and kept moving by the
-        movement simulation, cleared by clear_location.
+        With a udid, that device's own record; without one, the most
+        recently set device. devicectl cannot report a device's active
+        position, so this is the app's own record: set by set_location and
+        set_coordinates, kept moving by the movement simulation, cleared
+        by clear_location.
         """
         with self._position_lock:
-            last_applied = self._last_applied
+            if udid is not None:
+                last_applied = self._last_applied.get(udid)
+            else:
+                last_applied = self._last_applied.get(self._last_udid)
         if last_applied is None:
             return _ok(None)
         latitude, longitude = last_applied
@@ -336,7 +395,7 @@ class Api:
         # from a thread whose stop timed out or was superseded.
         with self._position_lock:
             if self._accept_sim_position and self._city_run.is_current_thread():
-                self._last_applied = (latitude, longitude)
+                self._last_applied[udid] = (latitude, longitude)
 
     def _find_location(self, location_id):
         for record in self._store.list():

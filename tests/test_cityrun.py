@@ -11,7 +11,7 @@ import time
 
 import pytest
 
-from set_geo_loc.cityrun import CityRun, STEP_SECONDS
+from set_geo_loc.cityrun import CityRun, PAUSE_POLL_SECONDS, STEP_SECONDS
 
 
 class RecordingSetter:
@@ -278,6 +278,8 @@ def test_idle_status_shape():
         "elapsed_s": 0.0,
         "speed_kmh": None,
         "following_roads": False,
+        "paused": False,
+        "planned_path": [],
         "error": None,
     }
 
@@ -470,3 +472,289 @@ def test_destination_point_wraps_antimeridian_and_clamps_poles():
     # Antipodal points must not raise math domain error.
     dist = haversine_m((0.0, 0.0), (0.0, 180.0))
     assert dist > 0.0
+
+
+def wait_for(predicate, timeout=5.0):
+    deadline = time.monotonic() + timeout
+    while not predicate():
+        if time.monotonic() > deadline:
+            raise AssertionError("condition not met within the timeout")
+        time.sleep(0.01)
+
+
+class GatedSleep:
+    """Sleep fake: step sleeps block until the test releases them.
+
+    Pause polling (PAUSE_POLL_SECONDS) never blocks, so pause/resume
+    can be driven from the test thread. step_sleeps counts step sleeps.
+    """
+
+    def __init__(self):
+        self.entered = threading.Event()
+        self.release = threading.Event()
+        self.step_sleeps = 0
+
+    def __call__(self, seconds):
+        if seconds == PAUSE_POLL_SECONDS:
+            return
+        self.step_sleeps += 1
+        self.entered.set()
+        self.release.wait(timeout=5.0)
+        self.entered.clear()
+        self.release.clear()
+
+
+def test_destination_run_stops_cleanly_on_arrival():
+    dest = (35.01, 139.0)
+    plan_calls = []
+
+    def planner(latitude, longitude, dest_lat, dest_lon, speed_kmh):
+        plan_calls.append((latitude, longitude, dest_lat, dest_lon))
+        return [(latitude, longitude), (dest_lat, dest_lon)]
+
+    setter = RecordingSetter()
+    stopper = StopAfter(50)
+    player = CityRun(
+        set_position=setter,
+        rng=random.Random(1),
+        sleep=stopper,
+        clock=lambda: 0.0,
+        plan_dest=planner,
+    )
+    stopper.player = player
+
+    player.start("UDID", 35.0, 139.0, 36.0, dest=dest)  # 30 m steps
+    wait_until_stopped(player)
+
+    status = player.status()
+    assert status["running"] is False
+    assert status["error"] is None
+    # The final pushed position is the destination itself.
+    assert setter.calls[-1] == ("UDID", dest[0], dest[1])
+    # One road leg was planned, straight toward the destination.
+    assert plan_calls == [(35.0, 139.0, dest[0], dest[1])]
+
+
+def test_destination_run_loops_back_and_forth():
+    dest = (35.01, 139.0)
+    targets = []
+
+    def planner(latitude, longitude, dest_lat, dest_lon, speed_kmh):
+        targets.append((dest_lat, dest_lon))
+        return [(latitude, longitude), (dest_lat, dest_lon)]
+
+    setter = RecordingSetter()
+    stopper = StopAfter(80)
+    player = CityRun(
+        set_position=setter,
+        rng=random.Random(1),
+        sleep=stopper,
+        clock=lambda: 0.0,
+        plan_dest=planner,
+    )
+    stopper.player = player
+
+    player.start("UDID", 35.0, 139.0, 36.0, dest=dest, loop=True)
+    wait_until_stopped(player)
+
+    # After arriving at the destination, the next leg targets the start.
+    assert targets[0] == dest
+    assert targets[1] == (35.0, 139.0)
+    assert player.status()["error"] is None
+
+
+def test_destination_run_moves_in_a_straight_line_when_planning_fails():
+    dest = (35.01, 139.0)
+
+    def planner(latitude, longitude, dest_lat, dest_lon, speed_kmh):
+        return None
+
+    setter = RecordingSetter()
+    stopper = StopAfter(60)
+    player = CityRun(
+        set_position=setter,
+        rng=random.Random(5),
+        sleep=stopper,
+        clock=lambda: 0.0,
+        plan_dest=planner,
+    )
+    stopper.player = player
+
+    player.start("UDID", 35.0, 139.0, 36.0, dest=dest)
+    wait_until_stopped(player)
+
+    positions = [(lat, lon) for _, lat, lon in setter.calls]
+    # Every step moves closer to the destination...
+    distances = [haversine_m(p, dest) for p in positions]
+    assert all(b < a for a, b in zip(distances, distances[1:]))
+    # ...and the run stops on arrival at the destination.
+    assert positions[-1] == dest
+    status = player.status()
+    assert status["error"] is None
+    assert status["following_roads"] is False
+    assert status["planned_path"] == []
+
+
+def test_pause_freezes_the_run_and_resume_continues():
+    clock = FakeClock()
+    setter = RecordingSetter()
+    gate = GatedSleep()
+    player = CityRun(
+        set_position=setter,
+        rng=random.Random(1),
+        sleep=gate,
+        clock=clock,
+    )
+
+    player.start("UDID", 35.0, 139.0, 36.0)
+    assert gate.entered.wait(timeout=2.0)
+    player.pause()
+
+    paused = player.status()
+    assert paused["paused"] is True
+    assert paused["elapsed_s"] == 0.0
+    assert paused["distance_m"] == 0.0
+    assert paused["current"] == {"lat": 35.0, "lon": 139.0}
+    assert len(setter.calls) == 1  # only the start position was pushed
+
+    # Time passes while paused: elapsed, distance and position hold.
+    clock.advance(10.0)
+    later = player.status()
+    assert later["paused"] is True
+    assert later["elapsed_s"] == 0.0
+    assert later["distance_m"] == 0.0
+    assert later["current"] == paused["current"]
+
+    player.resume()
+    resumed = player.status()
+    assert resumed["paused"] is False
+    # The paused stretch is excluded from elapsed time.
+    assert resumed["elapsed_s"] == 0.0
+
+    gate.release.set()
+    wait_for(lambda: gate.step_sleeps >= 2)  # one step ran after resume
+    assert player.status()["distance_m"] == pytest.approx(30.0)
+
+    player.request_stop()
+    gate.release.set()
+    wait_until_stopped(player)
+    assert player.status()["running"] is False
+
+
+def test_set_speed_changes_the_step_size_live():
+    setter = RecordingSetter()
+    gate = GatedSleep()
+    player = CityRun(
+        set_position=setter,
+        rng=random.Random(1),
+        sleep=gate,
+        clock=lambda: 0.0,
+    )
+
+    player.start("UDID", 35.0, 139.0, 18.0)  # 15 m steps
+    assert gate.entered.wait(timeout=2.0)
+    player.set_speed(36.0)  # 30 m steps
+    gate.release.set()
+    wait_for(lambda: gate.step_sleeps >= 2)
+
+    status = player.status()
+    assert status["distance_m"] == pytest.approx(30.0)
+    assert status["speed_kmh"] == 36.0
+
+    player.request_stop()
+    gate.release.set()
+    wait_until_stopped(player)
+
+
+def test_set_speed_rejects_out_of_range_values():
+    player = CityRun(set_position=RecordingSetter())
+
+    for bad in (0.0, 0.4, 40.1, -1.0):
+        with pytest.raises(ValueError):
+            player.set_speed(bad)
+
+    # The bounds are inclusive, and idle players accept a new speed.
+    player.set_speed(0.5)
+    player.set_speed(40.0)
+
+
+def test_planned_path_reports_the_route_ahead_of_the_device():
+    def planner(latitude, longitude, rng, speed_kmh):
+        return [(35.0, 139.0), (35.001, 139.0)]
+
+    setter = RecordingSetter()
+    gate = GatedSleep()
+    player = CityRun(
+        set_position=setter,
+        rng=random.Random(1),
+        sleep=gate,
+        clock=lambda: 0.0,
+        plan_leg=planner,
+    )
+
+    player.start("UDID", 35.0, 139.0, 36.0)
+    assert gate.entered.wait(timeout=2.0)
+
+    # Before any step: the whole leg is ahead, starting at the device.
+    ahead = player.status()["planned_path"]
+    assert ahead == [[35.0, 139.0], [35.001, 139.0]]
+
+    gate.release.set()
+    wait_for(lambda: gate.step_sleeps >= 2)
+
+    status = player.status()
+    ahead = status["planned_path"]
+    current = status["current"]
+    # The path now starts at the device and still ends at the leg end.
+    assert ahead[0] == [current["lat"], current["lon"]]
+    assert ahead[-1] == [35.001, 139.0]
+
+    player.request_stop()
+    gate.release.set()
+    wait_until_stopped(player)
+
+
+def test_planned_path_is_empty_while_wandering():
+    gate = GatedSleep()
+    player = CityRun(
+        set_position=RecordingSetter(),
+        rng=random.Random(1),
+        sleep=gate,
+        clock=lambda: 0.0,
+    )
+
+    player.start("UDID", 35.0, 139.0, 10.0)
+    assert gate.entered.wait(timeout=2.0)
+    assert player.status()["planned_path"] == []
+
+    player.request_stop()
+    gate.release.set()
+    wait_until_stopped(player)
+
+
+def test_stop_while_paused_excludes_paused_time_and_clears_planned_path():
+    clock = FakeClock()
+    gate = GatedSleep()
+    player = CityRun(
+        set_position=RecordingSetter(),
+        rng=random.Random(1),
+        sleep=gate,
+        clock=clock,
+        plan_leg=lambda lat, lon, rng, speed: [(35.0, 139.0), (35.001, 139.0)],
+    )
+
+    player.start("UDID", 35.0, 139.0, 10.0)
+    assert gate.entered.wait(timeout=2.0)
+    clock.advance(5.0)
+    player.pause()
+    clock.advance(20.0)
+
+    player.request_stop()
+    gate.release.set()
+    wait_until_stopped(player)
+
+    status = player.status()
+    assert status["running"] is False
+    assert status["paused"] is False
+    assert status["elapsed_s"] == 5.0
+    assert status["planned_path"] == []

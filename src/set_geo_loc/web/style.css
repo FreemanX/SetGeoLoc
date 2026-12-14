@@ -412,11 +412,41 @@ button.remove.armed {
   opacity: 0.7;
 }
 
+/* The planned route ahead of the device: a solid green line, clearly
+   not the dashed accent trail behind it. */
+
+.planned-route {
+  stroke: var(--success);
+  stroke-width: 3;
+  fill: none;
+  opacity: 0.85;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
 /* Leaflet theming: tiles are bright, the controls follow the app theme. */
 
 .leaflet-container {
   background: var(--bg);
   font-size: 12px;
+}
+
+/* The bundled Leaflet controls (zoom bar, layers toggle) follow the
+   app theme in both color schemes. */
+
+.leaflet-bar a {
+  background: var(--panel);
+  color: var(--text);
+  border-bottom-color: var(--panel-border);
+}
+
+.leaflet-bar a:hover {
+  background: var(--row-hover);
+  color: var(--accent);
+}
+
+.leaflet-bar a.leaflet-disabled {
+  color: var(--text-secondary);
 }
 
 @media (prefers-color-scheme: dark) {
@@ -598,6 +628,24 @@ tr.location.editing {
 
 .city-run-panel .field-label {
   margin-bottom: 0;
+}
+
+/* A checkbox keeps its native size: the global input rule would stretch
+   it into a wide invisible box. */
+
+.check-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.check-row input[type="checkbox"] {
+  width: auto;
+  padding: 0;
+}
+
+#location-filter {
+  margin-bottom: 8px;
 }
 
 .hint {
