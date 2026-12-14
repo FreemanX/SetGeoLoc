@@ -11,6 +11,7 @@
     --panel: #2a2a2e;
     --panel-border: #3a3a40;
     --row-hover: #333338;
+    --row-current: rgba(10, 132, 255, 0.24);
     --text: #f0f0f2;
     --text-secondary: #9a9aa2;
     --accent: #0a84ff;
@@ -29,6 +30,7 @@
     --panel: #ffffff;
     --panel-border: #d8d8de;
     --row-hover: #f4f4f8;
+    --row-current: rgba(0, 122, 255, 0.14);
     --text: #1c1c1e;
     --text-secondary: #6e6e77;
     --accent: #007aff;
@@ -530,16 +532,13 @@ button.remove.armed {
 
 .location-name {
   font-weight: 600;
-  display: flex;
-  align-items: center;
-  gap: 6px;
 }
 
-/* The row whose point is applied to the device: tinted with an accent
-   bar instead of a text badge. */
+/* The row whose point is applied to the device: a blue tint with an
+   accent bar, obvious at a glance in either color scheme. */
 
 tr.location.current {
-  background: var(--row-hover);
+  background: var(--row-current);
   box-shadow: inset 3px 0 0 var(--accent);
 }
 
