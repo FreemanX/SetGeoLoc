@@ -758,3 +758,330 @@ def test_stop_while_paused_excludes_paused_time_and_clears_planned_path():
     assert status["paused"] is False
     assert status["elapsed_s"] == 5.0
     assert status["planned_path"] == []
+
+
+# --- Section 2: background prefetch, snap-in, natural motion,
+# --- stationary drift, GPX routes --------------------------------------
+#
+# The planner seam is plan_leg(latitude, longitude, rng, speed_kmh);
+# legs are polylines of (lat, lon). At 36 km/h each step covers 30 m.
+
+from set_geo_loc.cityrun import (  # noqa: E402
+    SNAP_IN_MAX_M,
+    STATIONARY_DRIFT_MAX_M,
+    STATIONARY_DRIFT_STEP_M,
+)
+
+
+def test_long_leg_prefetches_the_next_plan_in_a_background_thread():
+    # A leg longer than the prefetch lead window (PREFETCH_LEAD_SECONDS
+    # of travel) is planned ahead of time: the second plan call runs on
+    # a background thread from the device's live mid-leg position.
+    plan_threads = []
+    plan_origins = []
+
+    def planner(latitude, longitude, rng, speed_kmh):
+        plan_threads.append(threading.current_thread())
+        plan_origins.append((latitude, longitude))
+        return [(35.0, 139.0), (35.009, 139.0)]
+
+    setter = RecordingSetter()
+    stopper = StopAfter(30)
+    player = CityRun(
+        set_position=setter,
+        rng=random.Random(1),
+        sleep=stopper,
+        clock=lambda: 0.0,
+        plan_leg=planner,
+    )
+    stopper.player = player
+
+    player.start("UDID", 35.0, 139.0, 36.0)
+    wait_until_stopped(player)
+
+    run_thread = player._thread
+    assert len(plan_threads) == 2  # the leg plan plus one pre-fetch
+    assert plan_threads[0] is run_thread  # the leg itself plans inline
+    assert plan_threads[1] is not run_thread  # the next leg plans ahead
+    # The pre-fetch fired once the lead window opened, mid-leg: the
+    # leg is ~1001 m, the window 450 m, so it triggers around step 19.
+    background_origin = plan_origins[1]
+    assert background_origin[0] > 35.001
+    thread = player._prefetch_thread
+    if thread is not None:
+        thread.join(timeout=5.0)
+
+
+def test_short_leg_is_planned_synchronously_without_prefetch():
+    # A leg no longer than the lead window has no lead time to hide,
+    # so every plan call (the leg and its rollover) runs inline on the
+    # step loop's thread; no background pre-fetch is started.
+    plan_threads = []
+
+    def planner(latitude, longitude, rng, speed_kmh):
+        plan_threads.append(threading.current_thread())
+        return [(35.0, 139.0), (35.001, 139.0)]
+
+    setter = RecordingSetter()
+    stopper = StopAfter(6)
+    player = CityRun(
+        set_position=setter,
+        rng=random.Random(1),
+        sleep=stopper,
+        clock=lambda: 0.0,
+        plan_leg=planner,
+    )
+    stopper.player = player
+
+    player.start("UDID", 35.0, 139.0, 36.0)
+    wait_until_stopped(player)
+
+    run_thread = player._thread
+    assert len(plan_threads) == 2  # leg 1 and its rollover, both inline
+    assert all(thread is run_thread for thread in plan_threads)
+
+
+def test_snap_in_prepends_a_nearby_plan_start():
+    # The plan starts ~22 m from the device: inside the snap-in band,
+    # so the device's position is prepended for a smooth move onto it.
+    def planner(latitude, longitude, rng, speed_kmh):
+        return [(35.0002, 139.0), (35.009, 139.0)]
+
+    setter = RecordingSetter()
+    stopper = StopAfter(3)
+    player = CityRun(
+        set_position=setter,
+        rng=random.Random(1),
+        sleep=stopper,
+        clock=lambda: 0.0,
+        plan_leg=planner,
+    )
+    stopper.player = player
+
+    player.start("UDID", 35.0, 139.0, 36.0)
+    wait_until_stopped(player)
+
+    assert player._path is not None
+    assert player._path.points[0] == (35.0, 139.0)
+    assert len(player._path.points) == 3  # start prepended to the plan
+
+
+def test_snap_in_skips_a_far_plan_start():
+    # The plan starts ~111 m away: beyond SNAP_IN_MAX_M this is a
+    # genuine route start and is followed as planned, with no prepend.
+    def planner(latitude, longitude, rng, speed_kmh):
+        return [(35.001, 139.0), (35.009, 139.0)]
+
+    setter = RecordingSetter()
+    stopper = StopAfter(3)
+    player = CityRun(
+        set_position=setter,
+        rng=random.Random(1),
+        sleep=stopper,
+        clock=lambda: 0.0,
+        plan_leg=planner,
+    )
+    stopper.player = player
+
+    player.start("UDID", 35.0, 139.0, 36.0)
+    wait_until_stopped(player)
+
+    assert player._path is not None
+    assert player._path.points[0] == (35.001, 139.0)
+    assert len(player._path.points) == 2  # nothing prepended
+
+
+def test_snap_in_skips_when_the_plan_starts_at_the_device():
+    # A plan that already begins at the device needs no prepend: the
+    # path stays exactly as planned, with no duplicated first point.
+    def planner(latitude, longitude, rng, speed_kmh):
+        return [(35.0, 139.0), (35.009, 139.0)]
+
+    setter = RecordingSetter()
+    stopper = StopAfter(3)
+    player = CityRun(
+        set_position=setter,
+        rng=random.Random(1),
+        sleep=stopper,
+        clock=lambda: 0.0,
+        plan_leg=planner,
+    )
+    stopper.player = player
+
+    player.start("UDID", 35.0, 139.0, 36.0)
+    wait_until_stopped(player)
+
+    assert player._path is not None
+    assert player._path.points[0] == (35.0, 139.0)
+    assert len(player._path.points) == 2
+
+
+def test_natural_motion_varies_the_step_distances():
+    # On a straight leg the plain model moves exactly 30 m per step;
+    # natural motion varies each step by up to +/-15% for human pacing.
+    def planner(latitude, longitude, rng, speed_kmh):
+        return [(35.0, 139.0), (35.05, 139.0)]
+
+    def step_distances(natural):
+        setter = RecordingSetter()
+        stopper = StopAfter(10)
+        player = CityRun(
+            set_position=setter,
+            rng=random.Random(42),
+            sleep=stopper,
+            clock=lambda: 0.0,
+            plan_leg=planner,
+        )
+        stopper.player = player
+        player.start("UDID", 35.0, 139.0, 36.0, natural_motion=natural)
+        wait_until_stopped(player)
+        positions = [(lat, lon) for _, lat, lon in setter.calls]
+        return [
+            haversine_m(a, b) for a, b in zip(positions, positions[1:])
+        ]
+
+    plain = step_distances(False)
+    assert all(distance == pytest.approx(30.0, abs=1e-6) for distance in plain)
+
+    natural = step_distances(True)
+    assert max(natural) - min(natural) > 1.0  # steps are not identical
+    assert all(
+        30.0 * 0.85 - 1e-6 <= distance <= 30.0 * 1.15 + 1e-6
+        for distance in natural
+    )
+
+
+def test_natural_motion_pauses_after_a_sharp_turn():
+    # Two legs meet at a ~141 degree corner. Natural motion holds the
+    # position for a step or two after the turn; the plain model never
+    # repeats a position. Both legs stay inside the lead window, so no
+    # pre-fetch interferes.
+    legs = [
+        [(35.0, 139.0), (35.003, 139.0)],
+        [(35.003, 139.0), (35.0, 139.003)],
+    ]
+
+    def run_with(natural):
+        plan_calls = []
+
+        def planner(latitude, longitude, rng, speed_kmh):
+            plan_calls.append((latitude, longitude))
+            return legs[min(len(plan_calls) - 1, len(legs) - 1)]
+
+        setter = RecordingSetter()
+        stopper = StopAfter(20)
+        player = CityRun(
+            set_position=setter,
+            rng=random.Random(42),
+            sleep=stopper,
+            clock=lambda: 0.0,
+            plan_leg=planner,
+        )
+        stopper.player = player
+        player.start("UDID", 35.0, 139.0, 36.0, natural_motion=natural)
+        wait_until_stopped(player)
+        positions = [(lat, lon) for _, lat, lon in setter.calls]
+        return sum(1 for a, b in zip(positions, positions[1:]) if a == b)
+
+    assert run_with(False) == 0  # the plain model never holds position
+    assert run_with(True) >= 1  # the sharp turn pauses the device
+
+
+def test_stationary_drift_wanders_near_the_start_without_planning():
+    # With stationary drift the device wanders around its start point:
+    # no route is planned at all, and every position stays inside the
+    # drift band (outer bound plus one step of overshoot).
+    plan_calls = []
+
+    def planner(latitude, longitude, rng, speed_kmh):
+        plan_calls.append((latitude, longitude))
+        return [(35.0, 139.0), (35.009, 139.0)]
+
+    setter = RecordingSetter()
+    stopper = StopAfter(40)
+    player = CityRun(
+        set_position=setter,
+        rng=random.Random(3),
+        sleep=stopper,
+        clock=lambda: 0.0,
+        plan_leg=planner,
+    )
+    stopper.player = player
+
+    player.start("UDID", 35.0, 139.0, 36.0, stationary_drift=True)
+    wait_until_stopped(player)
+
+    assert plan_calls == []  # drifting never plans a route
+    positions = [(lat, lon) for _, lat, lon in setter.calls]
+    assert positions[0] == (35.0, 139.0)
+    bound = STATIONARY_DRIFT_MAX_M + STATIONARY_DRIFT_STEP_M + 1e-6
+    for position in positions[1:]:
+        assert haversine_m((35.0, 139.0), position) <= bound
+    assert any(position != positions[0] for position in positions[1:])
+
+
+def test_gpx_route_is_followed_and_stops_at_the_last_point():
+    # An imported polyline replaces planning entirely: the run follows
+    # the points, the planner is never called, and the run finishes
+    # cleanly at the last point.
+    plan_calls = []
+
+    def planner(latitude, longitude, rng, speed_kmh):
+        plan_calls.append((latitude, longitude))
+        return [(35.0, 139.0), (35.009, 139.0)]
+
+    setter = RecordingSetter()
+    stopper = StopAfter(12)
+    player = CityRun(
+        set_position=setter,
+        rng=random.Random(1),
+        sleep=stopper,
+        clock=lambda: 0.0,
+        plan_leg=planner,
+    )
+    stopper.player = player
+
+    player.start(
+        "UDID", 35.0, 139.0, 36.0,
+        gpx_points=[(35.0, 139.0), (35.001, 139.0), (35.002, 139.0)],
+    )
+    wait_until_stopped(player)
+
+    assert plan_calls == []  # the imported route needs no planner
+    positions = [(lat, lon) for _, lat, lon in setter.calls]
+    assert len(positions) == 9  # the start plus eight steps to the end
+    assert positions[-1] == (35.002, 139.0)
+    status = player.status()
+    assert status["running"] is False
+    assert status["error"] is None
+
+
+def test_gpx_route_loops_back_to_the_first_point():
+    # With loop set, a finished GPX lap restarts from the first point
+    # instead of ending the run.
+    setter = RecordingSetter()
+    stopper = StopAfter(12)
+    player = CityRun(
+        set_position=setter,
+        rng=random.Random(1),
+        sleep=stopper,
+        clock=lambda: 0.0,
+    )
+    stopper.player = player
+
+    player.start(
+        "UDID", 35.0, 139.0, 36.0, loop=True,
+        gpx_points=[(35.0, 139.0), (35.001, 139.0), (35.002, 139.0)],
+    )
+    wait_until_stopped(player)
+
+    positions = [(lat, lon) for _, lat, lon in setter.calls]
+    assert len(positions) == 13  # the start plus twelve steps
+    assert positions[8] == (35.002, 139.0)  # the lap settles at the end
+    # The next step is back on the first segment, 30 m from the start.
+    segment = haversine_m((35.0, 139.0), (35.001, 139.0))
+    assert positions[9][0] == pytest.approx(
+        35.0 + 0.001 * (30.0 / segment), abs=1e-9
+    )
+    assert positions[9][1] == pytest.approx(139.0, abs=1e-9)
+    assert player.status()["error"] is None

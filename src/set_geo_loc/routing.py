@@ -65,34 +65,43 @@ def _request_route(url, fetch_json):
     return points
 
 
-def plan_leg(latitude, longitude, rng, fetch_json, speed_kmh=10.0):
+def plan_leg(latitude, longitude, rng, fetch_json, speed_kmh=10.0, base_url=None):
     """Plan one leg of road following from the given position.
 
     The destination sits at leg_distance_m(speed_kmh) from the start on
     a random bearing. Returns the route as a list of (lat, lon) points,
     or None when the request fails in any way (network error, HTTP error,
     malformed response); the caller then wanders for this leg.
+
+    base_url overrides the OSRM route endpoint (defaults to
+    OSRM_BASE_URL); it must be a full ".../route/v1/driving" style base.
     """
+    base = base_url or OSRM_BASE_URL
     bearing = rng.uniform(0.0, 2.0 * math.pi)
     distance_m = leg_distance_m(speed_kmh, rng)
     dest_lat, dest_lon = destination_point(latitude, longitude, bearing, distance_m)
     url = (
-        f"{OSRM_BASE_URL}/{longitude:.6f},{latitude:.6f};"
+        f"{base}/{longitude:.6f},{latitude:.6f};"
         f"{dest_lon:.6f},{dest_lat:.6f}"
         "?overview=full&geometries=geojson"
     )
     return _request_route(url, fetch_json)
 
 
-def plan_route(latitude, longitude, dest_latitude, dest_longitude, fetch_json):
+def plan_route(latitude, longitude, dest_latitude, dest_longitude, fetch_json,
+               base_url=None):
     """Plan a road route between two points.
 
     Returns the route as a list of (lat, lon) points, or None when the
     request fails in any way; a destination run then moves toward the
     destination in a straight line for that leg.
+
+    base_url overrides the OSRM route endpoint (defaults to
+    OSRM_BASE_URL).
     """
+    base = base_url or OSRM_BASE_URL
     url = (
-        f"{OSRM_BASE_URL}/{longitude:.6f},{latitude:.6f};"
+        f"{base}/{longitude:.6f},{latitude:.6f};"
         f"{dest_longitude:.6f},{dest_latitude:.6f}"
         "?overview=full&geometries=geojson"
     )

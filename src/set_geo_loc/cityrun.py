@@ -72,6 +72,30 @@ JOIN_TIMEOUT_SECONDS = STEP_SECONDS + 5.0
 SPEED_MIN_KMH = 0.5
 SPEED_MAX_KMH = 40.0
 
+# Pre-fetch lead time: when the remaining distance on the current leg
+# drops below this many seconds of travel, the next leg is planned in
+# a background thread so _begin_leg does not stall on OSRM latency.
+PREFETCH_LEAD_SECONDS = 15
+
+# Smooth snap-in: when the planned leg starts more than this far from
+# the device's current position, the current position is prepended so
+# the device interpolates smoothly onto the road instead of jumping.
+SNAP_IN_THRESHOLD_M = 1.0
+# A plan starting farther than this from the device is not snapped in:
+# it is a genuine route start, followed as planned.
+SNAP_IN_MAX_M = 100.0
+
+# Natural motion: per-step speed variation and brief pauses at turns.
+NATURAL_SPEED_VARIATION = 0.15  # +/-15%
+NATURAL_TURN_THRESHOLD_DEG = 45.0
+NATURAL_PAUSE_MIN_STEPS = 1
+NATURAL_PAUSE_MAX_STEPS = 2
+
+# Stationary drift: the device wanders within this range of the start.
+STATIONARY_DRIFT_MIN_M = 5.0
+STATIONARY_DRIFT_MAX_M = 15.0
+STATIONARY_DRIFT_STEP_M = 1.5
+
 
 def destination_point(latitude, longitude, bearing_rad, distance_m):
     """Destination given a start, a bearing and a distance.
@@ -200,15 +224,56 @@ class CityRun:
         self._paused = False
         self._pause_started = None
         self._pause_offset = 0.0
+        # Background leg pre-fetching: a daemon thread plans the next
+        # leg while the current one is nearly done, so _begin_leg can
+        # commit the plan without stalling on OSRM latency. Stored
+        # results carry (stop_flag, leg_id, points) and are consumed
+        # only when the run and the leg id still match.
+        self._prefetch_lock = threading.Lock()
+        self._prefetch_result = None
+        self._prefetch_thread = None
+        self._leg_counter = 0
+        # Start point of the current leg; the destination-loop prefetch
+        # plans the return leg from the target back to this point.
+        self._leg_start = None
+        # The prefetch draws from its own RNG so it never races the
+        # step loop's self._rng.
+        self._prefetch_rng = random.Random()
+        # Natural motion: per-step speed variation and brief pauses at
+        # sharp turns; off by default.
+        self._natural_motion = False
+        self._skip_steps_remaining = 0
+        self._prev_bearing = None
+        # Stationary drift: the device wanders within a few meters of
+        # the start instead of following a route; off by default.
+        self._stationary_drift = False
+        # GPX mode: the run follows an imported polyline (no planner).
+        self._gpx_mode = False
+        self._gpx_points = None
 
-    def start(self, udid, latitude, longitude, speed_kmh, dest=None, loop=False):
+    def start(self, udid, latitude, longitude, speed_kmh, dest=None, loop=False,
+              natural_motion=False, stationary_drift=False, gpx_points=None):
         """Start a run from the given position; stops any active run.
 
         With dest, the run follows planned road legs toward that point
         (straight-line fallback when planning fails), stops cleanly on
         arrival, or loops back to the start point when loop is set.
         Without dest, the run wanders as before.
+
+        natural_motion adds per-step speed variation and brief pauses
+        at sharp turns. stationary_drift keeps the device wandering
+        within a few meters of the start instead of moving. gpx_points
+        (a list of (lat, lon)) replaces planning entirely: the run
+        follows the imported polyline, stops at its last point, or
+        restarts it when loop is set.
         """
+        gpx_path = None
+        gpx_list = None
+        if gpx_points:
+            gpx_list = [tuple(point) for point in gpx_points]
+            gpx_path = RoadPath(gpx_list)
+            if gpx_path.total_m <= 0.0:
+                raise ValueError("GPX route has no length.")
         self.stop()
         with self._lock:
             self._running = True
@@ -232,6 +297,21 @@ class CityRun:
             self._paused = False
             self._pause_started = None
             self._pause_offset = 0.0
+            self._natural_motion = bool(natural_motion)
+            self._skip_steps_remaining = 0
+            self._prev_bearing = None
+            self._stationary_drift = bool(stationary_drift)
+            self._prefetch_result = None
+            self._prefetch_thread = None
+            self._leg_counter = 0
+            self._leg_start = None
+            self._gpx_mode = gpx_path is not None
+            self._gpx_points = gpx_list
+            if gpx_path is not None:
+                # GPX mode: the imported polyline is installed as the
+                # first leg; the planner is never called.
+                self._path = gpx_path
+                self._leg_total = gpx_path.total_m
             self._stop_flag = threading.Event()
             thread = threading.Thread(
                 target=self._run,
@@ -367,6 +447,10 @@ class CityRun:
                     self._begin_leg(stop_flag)
                     if stop_flag.is_set():
                         break
+            else:
+                # Plan the next leg in the background while the current
+                # one is nearly done, so _begin_leg never waits on it.
+                self._maybe_prefetch(stop_flag)
             try:
                 if not self._push(stop_flag, udid, position[0], position[1]):
                     self._finish(stop_flag, None)
@@ -396,6 +480,13 @@ class CityRun:
         should stop cleanly, or "continue" to plan the next leg.
         """
         with self._lock:
+            if self._gpx_mode:
+                # GPX mode: the imported polyline has no destination;
+                # a finished route loops or ends the run.
+                if self._loop:
+                    return "continue"
+                _LOGGER.info("gpx route finished")
+                return "finished"
             target = self._target
             if target is None or haversine_m(position, target) > ARRIVAL_RADIUS_M:
                 return "continue"
@@ -432,24 +523,55 @@ class CityRun:
 
         The plan call (network, up to the fetch timeout) runs without the
         lock so status() never blocks; the commit takes the lock and is
-        ignored when a replacement run started meanwhile.
+        ignored when a replacement run started meanwhile. A matching
+        background pre-fetch result is used when one is available, so
+        the leg starts without waiting on the network.
         """
         with self._lock:
+            if self._stop_flag is not stop_flag:
+                return
+            if self._gpx_mode:
+                # GPX mode: start() installed the imported polyline;
+                # a finished lap simply restarts it.
+                self._leg_traveled = 0.0
+                return
+            if self._stationary_drift:
+                # Stationary drift: the device wanders around the start
+                # point; no route is followed, so nothing is planned.
+                self._path = None
+                self._leg_traveled = 0.0
+                self._leg_total = None
+                return
+            self._leg_counter += 1
+            current_leg = self._leg_counter
             latitude, longitude = self._lat, self._lon
+            # Record the leg's start before any snap-in prepend: the
+            # destination-loop prefetch plans the return leg from the
+            # target back to this point.
+            self._leg_start = (latitude, longitude)
             speed = self._speed_kmh
             target = self._target
-        points = None
-        if target is not None:
-            # Destination mode: plan a road route toward the target; a
-            # planning failure falls back to the straight-line leg.
-            if self._plan_dest is not None:
-                points = self._plan_dest(
-                    latitude, longitude, target[0], target[1], speed
-                )
-        elif self._plan_leg is not None:
-            points = self._plan_leg(latitude, longitude, self._rng, speed)
+        points = self._take_prefetched(stop_flag, current_leg)
+        if points is None:
+            if target is not None:
+                # Destination mode: plan a road route toward the target; a
+                # planning failure falls back to the straight-line leg.
+                if self._plan_dest is not None:
+                    points = self._plan_dest(
+                        latitude, longitude, target[0], target[1], speed
+                    )
+            elif self._plan_leg is not None:
+                points = self._plan_leg(latitude, longitude, self._rng, speed)
         path = None
         if points:
+            # Smooth snap-in: when the plan starts a short distance from
+            # the device (GPS vs road-network offset), prepend the
+            # current position so the move onto the road is a smooth
+            # interpolation. A plan starting farther away is a genuine
+            # route start, followed as planned.
+            offset = haversine_m((latitude, longitude), points[0])
+            if SNAP_IN_THRESHOLD_M < offset <= SNAP_IN_MAX_M:
+                points = [(latitude, longitude)] + list(points)
             candidate = RoadPath(points)
             if candidate.total_m > 0.0:
                 path = candidate
@@ -460,6 +582,117 @@ class CityRun:
             self._leg_traveled = 0.0
             self._leg_total = path.total_m if path is not None else WANDER_LEG_M
 
+    def _maybe_prefetch(self, stop_flag):
+        """Start a background plan of the next leg when it is due.
+
+        While a planned leg is active, once the remaining distance
+        drops below PREFETCH_LEAD_SECONDS of travel, the next leg is
+        planned in a daemon thread so _begin_leg can use the result
+        without stalling on the step loop. A leg no longer than the
+        lead window is planned synchronously instead: there is no lead
+        time to hide. A destination run without loop ends at arrival,
+        so it is never prefetched; a destination loop prefetched the
+        return leg from the target back to the leg's start. At most one
+        prefetch runs at a time; its result is only consumed when the
+        run and the leg id still match.
+        """
+        with self._lock:
+            if self._stop_flag is not stop_flag:
+                return
+            if self._path is None or self._gpx_mode:
+                return
+            remaining = self._leg_total - self._leg_traveled
+            step_m = self._speed_kmh / 3.6 * STEP_SECONDS
+            # A leg no longer than the lead window is planned
+            # synchronously; there is no lead time to hide.
+            if self._leg_total <= PREFETCH_LEAD_SECONDS * step_m:
+                return
+            latitude, longitude = self._lat, self._lon
+            speed = self._speed_kmh
+            target = self._target
+            loop = self._loop
+            leg_start = self._leg_start
+            leg_id = self._leg_counter + 1
+        # A destination run without loop ends at arrival: no next leg
+        # exists to pre-fetch.
+        if target is not None and not loop:
+            return
+        if target is not None:
+            # Destination loop: the next leg runs from this leg's end
+            # (the target) back to this leg's start.
+            plan_from = target
+            plan_to = leg_start
+        else:
+            plan_from = (latitude, longitude)
+            plan_to = None
+        if step_m <= 0.0 or remaining >= PREFETCH_LEAD_SECONDS * step_m:
+            return
+        if plan_to is not None:
+            if self._plan_dest is None:
+                return
+        elif self._plan_leg is None:
+            return
+        with self._prefetch_lock:
+            if self._prefetch_result is not None:
+                # The next leg is already planned (stored result); the
+                # remaining steps would only re-plan the same leg.
+                return
+            thread = self._prefetch_thread
+            if thread is not None and thread.is_alive():
+                return
+            self._prefetch_thread = threading.Thread(
+                target=self._do_prefetch,
+                args=(stop_flag, leg_id, plan_from[0], plan_from[1],
+                      speed, plan_to),
+                daemon=True,
+            )
+        self._prefetch_thread.start()
+
+    def _do_prefetch(self, stop_flag, leg_id, latitude, longitude, speed, target):
+        """Plan the next leg off the step loop's thread.
+
+        The plan runs with the prefetch RNG, never the step loop's
+        self._rng, and is stored only while this run is still active;
+        a stale result is dropped instead of leaking into a new leg.
+        """
+        points = None
+        try:
+            if target is not None:
+                if self._plan_dest is not None:
+                    points = self._plan_dest(
+                        latitude, longitude, target[0], target[1], speed
+                    )
+            elif self._plan_leg is not None:
+                points = self._plan_leg(
+                    latitude, longitude, self._prefetch_rng, speed
+                )
+        except Exception:
+            _LOGGER.warning("leg pre-fetch failed", exc_info=True)
+            points = None
+        if points is None or stop_flag.is_set():
+            return
+        with self._lock:
+            if self._stop_flag is not stop_flag:
+                return
+        with self._prefetch_lock:
+            self._prefetch_result = (stop_flag, leg_id, points)
+
+    def _take_prefetched(self, stop_flag, leg_id):
+        """Consume the pre-fetch result for this leg, if it matches.
+
+        A result for another leg or an earlier run is stale and is
+        dropped; the slot is cleared either way.
+        """
+        with self._prefetch_lock:
+            result = self._prefetch_result
+            if result is None:
+                return None
+            self._prefetch_result = None
+            flag, stored_leg, points = result
+            if flag is not stop_flag or stored_leg != leg_id:
+                return None
+            return points
+
     def _advance(self, stop_flag):
         """Apply one step of the movement model.
 
@@ -469,8 +702,23 @@ class CityRun:
         with self._lock:
             if self._stop_flag is not stop_flag:
                 return None
+            if self._stationary_drift:
+                # Stationary drift: the device wanders around the start
+                # point; no route is followed and no planner is called.
+                return self._drift_step(), False
+            if self._natural_motion and self._skip_steps_remaining > 0:
+                # Paused at a sharp turn: hold position this step.
+                self._skip_steps_remaining -= 1
+                return (self._lat, self._lon), False
             step_m = self._speed_kmh / 3.6 * STEP_SECONDS
+            if self._natural_motion:
+                # Natural motion: human pacing varies from step to step.
+                step_m *= self._rng.uniform(
+                    1.0 - NATURAL_SPEED_VARIATION,
+                    1.0 + NATURAL_SPEED_VARIATION,
+                )
             if self._path is not None:
+                previous = (self._lat, self._lon)
                 remaining = self._leg_total - self._leg_traveled
                 if step_m < remaining:
                     self._leg_traveled += step_m
@@ -485,7 +733,10 @@ class CityRun:
                     position = self._path.points[-1]
                     leg_ended = True
                 self._lat, self._lon = position
+                if self._natural_motion and not leg_ended:
+                    self._natural_turn(previous, position)
                 return position, leg_ended
+            previous = (self._lat, self._lon)
             if self._target is not None:
                 # Straight-line fallback toward the target: the planner
                 # failed, so cross the city blocks directly. Arrival at
@@ -501,6 +752,8 @@ class CityRun:
                 position = destination_point(self._lat, self._lon, heading, step_m)
                 self._lat, self._lon = position
                 self._distance_m += step_m
+                if self._natural_motion:
+                    self._natural_turn(previous, position)
                 return position, False
             # Free wandering: the original city-block model.
             self._distance_m += step_m
@@ -517,7 +770,45 @@ class CityRun:
                 self._next_turn_m = self._rng.uniform(TURN_MIN_M, TURN_MAX_M)
             position = destination_point(self._lat, self._lon, self._heading, step_m)
             self._lat, self._lon = position
+            if self._natural_motion:
+                self._natural_turn(previous, position)
             return position, self._leg_traveled >= self._leg_total
+
+    def _natural_turn(self, previous, position):
+        """Natural motion: schedule a pause after a sharp heading change.
+
+        A change of more than NATURAL_TURN_THRESHOLD_DEG between two
+        consecutive steps schedules a 1..2 step pause, as a runner does
+        at a corner or a traffic light.
+        """
+        heading = bearing_rad(previous, position)
+        prev = self._prev_bearing
+        self._prev_bearing = heading
+        if prev is None:
+            return
+        delta = math.degrees(abs(
+            (heading - prev + math.pi) % (2.0 * math.pi) - math.pi))
+        if delta > NATURAL_TURN_THRESHOLD_DEG:
+            self._skip_steps_remaining = self._rng.randint(
+                NATURAL_PAUSE_MIN_STEPS, NATURAL_PAUSE_MAX_STEPS)
+
+    def _drift_step(self):
+        """One stationary drift step around the start point.
+
+        The wander stays inside the drift band: past the outer bound it
+        steers back toward the start, inside it takes a random heading.
+        """
+        current = (self._lat, self._lon)
+        offset = haversine_m(self._start, current)
+        if offset > STATIONARY_DRIFT_MAX_M:
+            heading = bearing_rad(current, self._start)
+        else:
+            heading = self._rng.uniform(0.0, 2.0 * math.pi)
+        position = destination_point(
+            self._lat, self._lon, heading, STATIONARY_DRIFT_STEP_M)
+        self._lat, self._lon = position
+        self._distance_m += STATIONARY_DRIFT_STEP_M
+        return position
 
     def _finish(self, stop_flag, error):
         """Close out the run that owns stop_flag.

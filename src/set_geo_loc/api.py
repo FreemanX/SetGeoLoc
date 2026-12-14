@@ -12,6 +12,7 @@ import threading
 import urllib.parse
 import urllib.request
 import webbrowser
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
 from . import applog, devicectl, routing, timezones
@@ -50,12 +51,41 @@ def _to_ranged_float(value, label, low, high):
     return number
 
 
+def _gpx_coordinates(points):
+    """Normalize bridge GPX points to validated (lat, lon) float tuples.
+
+    Raises StoreError on malformed, non-finite or out-of-range input,
+    or when fewer than two points are given (a route needs length).
+    """
+    if not isinstance(points, (list, tuple)):
+        raise StoreError("GPX points must be a list of pairs.")
+    coordinates = []
+    for point in points:
+        if isinstance(point, str):
+            raise StoreError("GPX points must be pairs, not strings.")
+        latitude = _to_float(point[0], "Latitude")
+        longitude = _to_float(point[1], "Longitude")
+        validate_coordinates(latitude, longitude)
+        coordinates.append((latitude, longitude))
+    if len(coordinates) < 2:
+        raise StoreError("A GPX route needs at least two points.")
+    return coordinates
+
+
 # --- Nominatim place search -------------------------------------------
 
 NOMINATIM_SEARCH_URL = "https://nominatim.openstreetmap.org/search"
 NOMINATIM_TIMEOUT_S = 10.0
 NOMINATIM_LIMIT = 5
 LOG_PAGE_PATH = Path(__file__).parent / "web" / "log.html"
+
+# --- GPX import/export -------------------------------------------------
+
+# GPX 1.1 is the format written and accepted; parsing matches point
+# tags by local name, so GPX 1.0 and other namespaces import too.
+GPX_NAMESPACE = "http://www.topografix.com/GPX/1/1"
+GPX_CREATOR = "set-geo-loc"
+GPX_POINT_TAGS = ("trkpt", "rtept", "wpt")
 
 
 def _urllib_fetch_json(url, headers):
@@ -88,13 +118,19 @@ class Api:
         # call after set_location/set_coordinates/clear_location stopped it.
         self._accept_sim_position = False
         self._log_window = None
+        # Route-planning endpoint; set_routing_url points it at a custom
+        # OSRM-compatible server. Read per request, so a change applies
+        # from the next planned leg on.
+        self._routing_url = routing.OSRM_BASE_URL
         self._city_run = city_run if city_run is not None else CityRun(
             set_position=self._set_simulated_position,
             plan_leg=lambda lat, lon, rng, speed: routing.plan_leg(
-                lat, lon, rng, self._fetch_json, speed_kmh=speed
+                lat, lon, rng, self._fetch_json, speed_kmh=speed,
+                base_url=self._routing_url
             ),
             plan_dest=lambda lat, lon, dlat, dlon, speed: routing.plan_route(
-                lat, lon, dlat, dlon, self._fetch_json
+                lat, lon, dlat, dlon, self._fetch_json,
+                base_url=self._routing_url
             ),
         )
 
@@ -270,8 +306,17 @@ class Api:
         except Exception as exc:
             return _fail(f"Place search failed: {exc}")
 
+    def set_routing_url(self, url):
+        """Point route planning at a custom OSRM-compatible endpoint."""
+        text = str(url).strip() if url is not None else ""
+        if not text.startswith("http://") and not text.startswith("https://"):
+            return _fail("The routing URL must start with http:// or https://.")
+        self._routing_url = text
+        return _ok({"url": text})
+
     def start_city_run(self, udid, speed_kmh, dest_latitude=None,
-                       dest_longitude=None, loop=False):
+                       dest_longitude=None, loop=False, natural_motion=False,
+                       stationary_drift=False, gpx_points=None):
         """Start the movement simulation from the last applied position.
 
         There is no start-from argument on purpose: devicectl cannot report
@@ -279,6 +324,11 @@ class Api:
         meaningful start is the position this app set last. With a
         destination, the run follows planned roads toward it and stops on
         arrival (or loops back to the start when loop is set).
+
+        natural_motion adds per-step speed variation and brief pauses at
+        sharp turns; stationary_drift keeps the device wandering near the
+        start; gpx_points (e.g. from import_gpx) replaces road planning
+        with the imported route.
         """
         with self._position_lock:
             last_applied = self._last_applied.get(udid)
@@ -296,15 +346,26 @@ class Api:
                 dest_lon = _to_float(dest_longitude, "Destination longitude")
                 validate_coordinates(dest_lat, dest_lon)
                 dest = (dest_lat, dest_lon)
+            gpx = None
+            if gpx_points is not None:
+                gpx = _gpx_coordinates(gpx_points)
             latitude, longitude = last_applied
             with self._position_lock:
                 self._accept_sim_position = True
-            if dest is None and not loop:
-                self._city_run.start(udid, latitude, longitude, speed)
-            else:
-                self._city_run.start(
-                    udid, latitude, longitude, speed, dest=dest, loop=loop
-                )
+            # Optional behaviour is only passed when set, so the default
+            # call shape stays start(udid, latitude, longitude, speed).
+            options = {}
+            if dest is not None:
+                options["dest"] = dest
+            if loop:
+                options["loop"] = True
+            if natural_motion:
+                options["natural_motion"] = True
+            if stationary_drift:
+                options["stationary_drift"] = True
+            if gpx is not None:
+                options["gpx_points"] = gpx
+            self._city_run.start(udid, latitude, longitude, speed, **options)
             return _ok(self._city_run.status())
         except Exception as exc:
             return _fail(exc)
@@ -348,6 +409,97 @@ class Api:
         """Live status of the city run: positions, distance, time, error."""
         try:
             return _ok(self._city_run.status())
+        except Exception as exc:
+            return _fail(exc)
+
+    def import_gpx(self, gpx_text):
+        """Parse GPX track/route/waypoint text into [lat, lon] points.
+
+        Point tags are matched by local name (trkpt, rtept, wpt), so
+        GPX 1.0 and 1.1 documents both import. Every coordinate must be
+        a finite number in range; at least two points are required.
+        """
+        try:
+            if not isinstance(gpx_text, str) or not gpx_text.strip():
+                return _fail("The GPX file is empty.")
+            try:
+                root = ET.fromstring(gpx_text)
+            except ET.ParseError:
+                return _fail("The GPX file is not valid XML.")
+            points = []
+            for elem in root.iter():
+                if not isinstance(elem.tag, str):
+                    continue
+                if elem.tag.rpartition("}")[-1] not in GPX_POINT_TAGS:
+                    continue
+                lat = elem.attrib.get("lat")
+                lon = elem.attrib.get("lon")
+                if lat is None or lon is None:
+                    return _fail("A GPX point is missing its lat or lon attribute.")
+                try:
+                    latitude = float(lat)
+                    longitude = float(lon)
+                except (TypeError, ValueError):
+                    return _fail("A GPX point has a non-numeric coordinate.")
+                if not math.isfinite(latitude) or not math.isfinite(longitude):
+                    return _fail("A GPX point has a non-finite coordinate.")
+                if not -90.0 <= latitude <= 90.0 or not -180.0 <= longitude <= 180.0:
+                    return _fail("A GPX point is outside the coordinate ranges.")
+                points.append([latitude, longitude])
+            if len(points) < 2:
+                return _fail("The GPX file needs at least two points.")
+            return _ok({"points": points, "count": len(points)})
+        except Exception as exc:
+            return _fail(exc)
+
+    def build_gpx(self, points):
+        """Build a GPX 1.1 track document from (lat, lon) pairs. Pure.
+
+        No file is touched; export_gpx uses this to write the trail.
+        """
+        rows = [
+            '<?xml version="1.0" encoding="UTF-8"?>',
+            f'<gpx version="1.1" creator="{GPX_CREATOR}"'
+            f' xmlns="{GPX_NAMESPACE}">',
+            "  <trk>",
+            "    <name>set-geo-loc trail</name>",
+            "    <trkseg>",
+        ]
+        for latitude, longitude in points:
+            rows.append(
+                f'      <trkpt lat="{latitude}" lon="{longitude}"></trkpt>'
+            )
+        rows.extend(["    </trkseg>", "  </trk>", "</gpx>"])
+        return "\n".join(rows) + "\n"
+
+    def export_gpx(self, points, path=None):
+        """Write the given trail points to a GPX file.
+
+        With path (tests), the file is written directly; without it, a
+        native save dialog picks the location. Returns the saved path.
+        """
+        try:
+            coordinates = _gpx_coordinates(points)
+            text = self.build_gpx(coordinates)
+            if path is not None:
+                target = Path(path)
+                target.write_text(text, encoding="utf-8")
+                return _ok({"path": str(target), "count": len(coordinates)})
+            import webview
+            windows = getattr(webview, "windows", None) or []
+            if not windows:
+                return _fail("No open window to show the save dialog.")
+            chosen = windows[0].create_file_dialog(
+                webview.SAVE_DIALOG,
+                save_filename="set-geo-loc-trail.gpx",
+                file_types=("GPX files (*.gpx)",),
+            )
+            if not chosen:
+                return _fail("GPX export cancelled.")
+            selected = chosen if isinstance(chosen, str) else chosen[0]
+            target = Path(selected)
+            target.write_text(text, encoding="utf-8")
+            return _ok({"path": str(target), "count": len(coordinates)})
         except Exception as exc:
             return _fail(exc)
 

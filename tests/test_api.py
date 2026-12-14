@@ -933,3 +933,262 @@ def test_set_city_run_speed_validates_and_delegates(tmp_path):
         result = api.set_city_run_speed(bad)
         assert result["ok"] is False, bad
         assert "Speed" in result["error"], bad
+
+
+# --- Section 2: movement options, GPX import/export, routing endpoint ---
+
+class KwargsCityRun:
+    """Records the full start call, including every keyword argument."""
+
+    def __init__(self):
+        self.start_calls = []
+        self.kwargs = None
+
+    def start(self, udid, latitude, longitude, speed_kmh, **kwargs):
+        self.start_calls.append((udid, latitude, longitude, speed_kmh))
+        self.kwargs = kwargs
+
+    def stop(self):
+        pass
+
+    def pause(self):
+        pass
+
+    def resume(self):
+        pass
+
+    def status(self):
+        return {"running": True, "error": None}
+
+
+def test_start_city_run_passes_no_extra_options_by_default(tmp_path):
+    # The default call shape stays start(udid, latitude, longitude, speed):
+    # optional behaviour is only forwarded when the user sets it.
+    city_run = KwargsCityRun()
+    api = make_api(tmp_path, city_run=city_run)
+    set_a_location(api, lat="35.6762", lon="139.6503")
+
+    result = api.start_city_run(UDID, "12.5")
+
+    assert result["ok"] is True
+    assert city_run.start_calls == [(UDID, 35.6762, 139.6503, 12.5)]
+    assert city_run.kwargs == {}
+
+
+def test_start_city_run_forwards_movement_options(tmp_path):
+    city_run = KwargsCityRun()
+    api = make_api(tmp_path, city_run=city_run)
+    set_a_location(api, lat="35.0", lon="139.0")
+
+    result = api.start_city_run(
+        UDID, "10",
+        natural_motion=True,
+        stationary_drift=True,
+        gpx_points=[[35.0, 139.0], [35.001, 139.001]],
+    )
+
+    assert result["ok"] is True
+    assert city_run.kwargs == {
+        "natural_motion": True,
+        "stationary_drift": True,
+        "gpx_points": [(35.0, 139.0), (35.001, 139.001)],
+    }
+
+
+def test_export_gpx_handles_string_dialog_result_on_macos(tmp_path, monkeypatch):
+    import sys
+    from types import SimpleNamespace
+
+    out = tmp_path / "dialog-trail.gpx"
+
+    class FakeWindow:
+        def create_file_dialog(self, *args, **kwargs):
+            return str(out)
+
+    monkeypatch.setitem(
+        sys.modules,
+        "webview",
+        SimpleNamespace(SAVE_DIALOG=1, windows=[FakeWindow()]),
+    )
+    api = make_api(tmp_path)
+    result = api.export_gpx([[35.0, 139.0], [35.001, 139.001]])
+
+    assert result == {"ok": True, "data": {"path": str(out), "count": 2}}
+    assert out.is_file()
+
+
+def test_start_city_run_rejects_bad_gpx_points(tmp_path):
+    city_run = KwargsCityRun()
+    api = make_api(tmp_path, city_run=city_run)
+    set_a_location(api)
+
+    out_of_range = api.start_city_run(
+        UDID, "10", gpx_points=[[999.0, 0.0], [0.0, 0.0]]
+    )
+    assert out_of_range["ok"] is False
+    assert city_run.start_calls == []
+
+    too_few = api.start_city_run(UDID, "10", gpx_points=[[35.0, 139.0]])
+    assert too_few["ok"] is False
+
+
+def gpx_document(tag, pairs, version="1.1"):
+    """A minimal GPX document with the given point tag and coordinates."""
+    namespace = f"http://www.topografix.com/GPX/{'1/1' if version == '1.1' else '1/0'}"
+    rows = [f'<gpx version="{version}" creator="test" xmlns="{namespace}">']
+    for lat, lon in pairs:
+        rows.append(f'<{tag} lat="{lat}" lon="{lon}"></{tag}>')
+    rows.append("</gpx>")
+    return "\n".join(rows)
+
+
+def test_import_gpx_parses_track_points(tmp_path):
+    api = make_api(tmp_path)
+
+    result = api.import_gpx(gpx_document(
+        "trkpt",
+        [("35.0", "139.0"), ("35.001", "139.001"), ("35.002", "139.002")],
+    ))
+
+    assert result["ok"] is True
+    assert result["data"]["count"] == 3
+    assert result["data"]["points"] == [
+        [35.0, 139.0], [35.001, 139.001], [35.002, 139.002],
+    ]
+
+
+def test_import_gpx_parses_route_and_waypoint_tags(tmp_path):
+    api = make_api(tmp_path)
+
+    # Point tags match by local name, so GPX 1.0 documents import too.
+    route = api.import_gpx(gpx_document(
+        "rtept", [("35.0", "139.0"), ("35.1", "139.1")], version="1.0",
+    ))
+    assert route["ok"] is True
+    assert route["data"]["points"] == [[35.0, 139.0], [35.1, 139.1]]
+
+    waypoints = api.import_gpx(gpx_document(
+        "wpt", [("35.0", "139.0"), ("35.1", "139.1")],
+    ))
+    assert waypoints["ok"] is True
+    assert waypoints["data"]["count"] == 2
+
+
+def test_import_gpx_rejects_bad_documents(tmp_path):
+    api = make_api(tmp_path)
+
+    invalid_xml = api.import_gpx("<gpx><trkpt")
+    assert invalid_xml["ok"] is False
+    assert "not valid XML" in invalid_xml["error"]
+
+    empty = api.import_gpx("")
+    assert empty["ok"] is False
+    assert empty["error"] == "The GPX file is empty."
+
+    non_string = api.import_gpx(None)
+    assert non_string["ok"] is False
+
+    too_few = api.import_gpx(gpx_document("trkpt", [("35.0", "139.0")]))
+    assert too_few["ok"] is False
+    assert "at least two points" in too_few["error"]
+
+    out_of_range = api.import_gpx(gpx_document(
+        "trkpt", [("95.0", "139.0"), ("35.0", "139.0")],
+    ))
+    assert out_of_range["ok"] is False
+    assert "outside the coordinate ranges" in out_of_range["error"]
+
+    non_numeric = api.import_gpx(gpx_document(
+        "trkpt", [("abc", "139.0"), ("35.0", "139.0")],
+    ))
+    assert non_numeric["ok"] is False
+    assert "non-numeric" in non_numeric["error"]
+
+    missing_attribute = api.import_gpx(
+        '<gpx version="1.1" xmlns="http://www.topografix.com/GPX/1/1">'
+        '<trkpt lat="35.0"></trkpt><trkpt lat="35.1" lon="139.1"></trkpt>'
+        "</gpx>"
+    )
+    assert missing_attribute["ok"] is False
+    assert "missing its lat or lon" in missing_attribute["error"]
+
+    nan = api.import_gpx(gpx_document(
+        "trkpt", [("nan", "139.0"), ("35.0", "139.0")],
+    ))
+    assert nan["ok"] is False
+    assert "non-finite" in nan["error"]
+
+
+def test_build_gpx_writes_a_round_trippable_document(tmp_path):
+    import xml.etree.ElementTree as ET
+
+    api = make_api(tmp_path)
+    points = [(35.0, 139.0), (35.001, 139.001)]
+
+    text = api.build_gpx(points)
+
+    assert isinstance(text, str)
+    assert 'xmlns="http://www.topografix.com/GPX/1/1"' in text
+    assert 'version="1.1"' in text
+    assert 'creator="set-geo-loc"' in text
+    assert text.count("<trkpt ") == 2
+
+    # The document parses back to the same coordinates.
+    root = ET.fromstring(text)
+    parsed = [
+        (float(pt.attrib["lat"]), float(pt.attrib["lon"]))
+        for pt in root.iter()
+        if pt.tag.rpartition("}")[-1] == "trkpt"
+    ]
+    assert parsed == points
+
+
+def test_export_gpx_writes_an_importable_file(tmp_path):
+    api = make_api(tmp_path)
+    points = [(35.0, 139.0), (35.001, 139.001), (35.002, 139.002)]
+    target = tmp_path / "trail.gpx"
+
+    result = api.export_gpx(points, path=target)
+
+    assert result["ok"] is True
+    assert result["data"]["count"] == 3
+    assert result["data"]["path"] == str(target)
+    assert target.exists()
+
+    # What was written imports back as the same points.
+    reimported = api.import_gpx(target.read_text(encoding="utf-8"))
+    assert reimported["ok"] is True
+    assert reimported["data"]["points"] == [list(p) for p in points]
+
+
+def test_export_gpx_rejects_bad_points(tmp_path):
+    api = make_api(tmp_path)
+
+    too_few = api.export_gpx([(35.0, 139.0)], path=tmp_path / "x.gpx")
+    assert too_few["ok"] is False
+
+    not_pairs = api.export_gpx("ab", path=tmp_path / "x.gpx")
+    assert not_pairs["ok"] is False
+
+
+def test_set_routing_url_accepts_http_endpoints(tmp_path):
+    api = make_api(tmp_path)
+
+    local = api.set_routing_url("http://localhost:5000/route/v1/driving")
+    assert local["ok"] is True
+    assert local["data"]["url"] == "http://localhost:5000/route/v1/driving"
+    assert api._routing_url == "http://localhost:5000/route/v1/driving"
+
+    secure = api.set_routing_url("https://osrm.example.com/route/v1/driving")
+    assert secure["ok"] is True
+    assert api._routing_url == "https://osrm.example.com/route/v1/driving"
+
+
+def test_set_routing_url_rejects_other_urls(tmp_path):
+    api = make_api(tmp_path)
+
+    for bad in ["ftp://x", "", None, "not a url"]:
+        result = api.set_routing_url(bad)
+        assert result["ok"] is False, bad
+        assert "must start with http:// or https://" in result["error"]
+    assert api._routing_url == "https://router.project-osrm.org/route/v1/driving"

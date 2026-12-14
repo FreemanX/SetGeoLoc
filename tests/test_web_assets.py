@@ -1639,3 +1639,65 @@ def test_section_one_controls_exist_without_speed_presets():
     log = (WEB_DIR / "log.html").read_text(encoding="utf-8")
     assert "prefers-color-scheme: light" in log
     assert 'id="autoscroll"' in log
+
+
+# --- Section 2: movement controls, GPX import/export, routing endpoint ---
+
+def test_movement_panel_has_the_new_controls():
+    html = (WEB_DIR / "index.html").read_text(encoding="utf-8")
+    assert 'id="city-run-natural"' in html
+    assert 'id="city-run-drift"' in html
+    assert 'id="city-run-routing-url"' in html
+    assert 'id="city-run-import-gpx"' in html
+    assert 'id="city-run-gpx-status"' in html
+    assert 'id="gpx-file-input"' in html
+    assert 'accept=".gpx,application/gpx+xml"' in html
+    # Export starts disabled: there is no trail to save until a run
+    # records device positions.
+    assert 'id="city-run-export-gpx" type="button" disabled' in html
+
+
+def test_movement_controls_are_wired_in_init():
+    js = (WEB_DIR / "app.js").read_text(encoding="utf-8")
+    wiring = js[js.index("function init()"):]
+    assert (
+        "byId('city-run-natural').addEventListener('change'" in wiring
+    )
+    assert "byId('city-run-drift').addEventListener('change'" in wiring
+    assert (
+        "byId('city-run-routing-url').addEventListener('change', "
+        "onRoutingUrlChange)" in wiring
+    )
+    assert (
+        "byId('city-run-import-gpx').addEventListener('click', "
+        "onImportGpxClick)" in wiring
+    )
+    assert (
+        "byId('gpx-file-input').addEventListener('change', onGpxFileChosen)"
+        in wiring
+    )
+    assert (
+        "byId('city-run-export-gpx').addEventListener('click', "
+        "onExportGpxClick)" in wiring
+    )
+
+
+def test_start_city_run_sends_the_new_options():
+    js = (WEB_DIR / "app.js").read_text(encoding="utf-8")
+    # The natural/drift flags and any imported GPX route travel with the
+    # start call, after the destination and loop arguments.
+    assert "loop, natural, drift, state.gpxPoints" in js
+    assert "function onRoutingUrlChange" in js
+    assert "function onImportGpxClick" in js
+    assert "function onGpxFileChosen" in js
+    assert "function onExportGpxClick" in js
+
+
+def test_export_gpx_tracks_the_device_trail():
+    js = (WEB_DIR / "app.js").read_text(encoding="utf-8")
+    # The export button is enabled only while the trail has points.
+    assert "deviceTrailPoints.length === 0" in js
+    # Preference round-trip covers the new controls.
+    assert "cityRunNatural" in js
+    assert "cityRunDrift" in js
+    assert "routingUrl" in js

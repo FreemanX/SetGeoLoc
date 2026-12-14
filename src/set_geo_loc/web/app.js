@@ -27,6 +27,9 @@ const state = {
   runDestination: null,
   // True while an active run is paused by the Pause button.
   cityRunPaused: false,
+  // Points imported from a GPX file ([lat, lon] pairs, or null); when
+  // set, the next run follows this route instead of planned roads.
+  gpxPoints: null,
 };
 
 // View preferences (sort, map state, tile layer, last speed) persist in
@@ -123,6 +126,12 @@ function updateActionState() {
     }
     if (btn.id === 'save-position') {
       disabled = disabled || !state.devicePosition;
+    }
+    if (btn.id === 'city-run-export-gpx') {
+      // Export needs a trail: there is nothing to write before the
+      // run moved. deviceTrailPoints is cleared and rebuilt by the
+      // trail helpers, which refresh this state.
+      disabled = disabled || deviceTrailPoints.length === 0;
     }
     btn.disabled = disabled;
   });
@@ -1221,10 +1230,12 @@ function clearDeviceTrail() {
     deviceTrail = null;
   }
   deviceTrailPoints = [];
+  updateActionState();
 }
 
 function extendDeviceTrail(latlng) {
   deviceTrailPoints.push(latlng);
+  updateActionState();
   if (deviceTrail) {
     deviceTrail.setLatLngs(deviceTrailPoints);
     return;
@@ -1336,13 +1347,19 @@ function startCityRun() {
   }
   const dest = state.runDestination;
   const loop = Boolean(byId('city-run-loop') && byId('city-run-loop').checked);
+  const natural = Boolean(
+    byId('city-run-natural') && byId('city-run-natural').checked
+  );
+  const drift = Boolean(
+    byId('city-run-drift') && byId('city-run-drift').checked
+  );
   runBusy(function () {
     setStatus('Starting movement simulation on ' + device.name + '...', 'info');
     return call(
       'start_city_run', device.udid, String(speed),
       dest ? String(dest.latitude) : null,
       dest ? String(dest.longitude) : null,
-      loop
+      loop, natural, drift, state.gpxPoints
     ).then(function (result) {
       if (!result.ok) {
         // Includes "no location set on the device": the simulation can
@@ -1438,6 +1455,89 @@ function onCityRunSpeedChange() {
       }
       updateCityRunLine(result.data);
       setStatus('Speed set to ' + speed + ' km/h.', 'success');
+    });
+  });
+}
+
+// The routing URL is a plain OSRM-compatible base; an empty field
+// keeps the previous server. The value persists across sessions.
+
+function onRoutingUrlChange() {
+  const input = byId('city-run-routing-url');
+  const url = input.value.trim();
+  savePrefs({ routingUrl: url });
+  if (!url) return;
+  runBusy(function () {
+    return call('set_routing_url', url).then(function (result) {
+      if (!result.ok) {
+        setStatus(result.error, 'error');
+        return;
+      }
+      setStatus('Routing server set for future runs.', 'success');
+    });
+  });
+}
+
+function showGpxStatus(message) {
+  const el = byId('city-run-gpx-status');
+  if (!el) return;
+  el.textContent = message;
+  el.classList.remove('hidden');
+}
+
+// Import reads the chosen file in the browser and hands the raw text to
+// the backend parser; the points then drive the next run.
+
+function onImportGpxClick() {
+  byId('gpx-file-input').click();
+}
+
+function onGpxFileChosen() {
+  const input = byId('gpx-file-input');
+  const file = input.files && input.files[0];
+  if (!file) return;
+  const reader = new FileReader();
+  reader.onload = function () {
+    runBusy(function () {
+      return call('import_gpx', String(reader.result)).then(
+        function (result) {
+          if (!result.ok) {
+            showGpxStatus('GPX import failed: ' + result.error);
+            return;
+          }
+          state.gpxPoints = result.data.points;
+          showGpxStatus('Imported ' + result.data.count +
+            ' points; the next run follows this route.');
+        }
+      );
+    });
+  };
+  reader.onerror = function () {
+    showGpxStatus('GPX import failed: the file could not be read.');
+  };
+  reader.readAsText(file);
+  // Clearing the field lets the same file be chosen again.
+  input.value = '';
+}
+
+// Export writes the trail collected so far; the backend offers a save
+// dialog and returns the chosen path.
+
+function onExportGpxClick() {
+  if (deviceTrailPoints.length === 0) {
+    setStatus('No trail to export yet.', 'error');
+    return;
+  }
+  const points = deviceTrailPoints.map(function (point) {
+    return [point[0], point[1]];
+  });
+  runBusy(function () {
+    return call('export_gpx', points).then(function (result) {
+      if (!result.ok) {
+        showGpxStatus('GPX export failed: ' + result.error);
+        return;
+      }
+      showGpxStatus('Trail saved: ' + result.data.path);
     });
   });
 }
@@ -1631,6 +1731,14 @@ function applyPrefs() {
   if (isFinite(speed) && speed >= 0.5 && speed <= 40) {
     byId('city-run-speed').value = String(speed);
   }
+  const natural = byId('city-run-natural');
+  if (natural) natural.checked = prefs.cityRunNatural === true;
+  const drift = byId('city-run-drift');
+  if (drift) drift.checked = prefs.cityRunDrift === true;
+  const routingUrl = byId('city-run-routing-url');
+  if (routingUrl && typeof prefs.routingUrl === 'string') {
+    routingUrl.value = prefs.routingUrl;
+  }
   if (prefs.mapCollapsed === true) {
     const panel = byId('map-panel');
     if (panel) panel.classList.add('collapsed');
@@ -1663,6 +1771,16 @@ function init() {
   byId('city-run-pause-button').addEventListener('click', toggleCityRunPause);
   byId('city-run-speed').addEventListener('change', onCityRunSpeedChange);
   byId('city-run-stop-button').addEventListener('click', stopCityRun);
+  byId('city-run-natural').addEventListener('change', function () {
+    savePrefs({ cityRunNatural: byId('city-run-natural').checked });
+  });
+  byId('city-run-drift').addEventListener('change', function () {
+    savePrefs({ cityRunDrift: byId('city-run-drift').checked });
+  });
+  byId('city-run-routing-url').addEventListener('change', onRoutingUrlChange);
+  byId('city-run-import-gpx').addEventListener('click', onImportGpxClick);
+  byId('gpx-file-input').addEventListener('change', onGpxFileChosen);
+  byId('city-run-export-gpx').addEventListener('click', onExportGpxClick);
   document.querySelectorAll('.sort-header').forEach(function (btn) {
     btn.dataset.label = btn.textContent;
     btn.addEventListener('click', function () {

@@ -57,6 +57,20 @@
         <label class="check-row" for="city-run-loop">
           <input id="city-run-loop" type="checkbox"> Loop back after arrival
         </label>
+        <label class="check-row" for="city-run-natural">
+          <input id="city-run-natural" type="checkbox"> Natural motion
+        </label>
+        <label class="check-row" for="city-run-drift">
+          <input id="city-run-drift" type="checkbox"> Stationary GPS drift
+        </label>
+        <label class="field-label" for="city-run-routing-url">Routing server</label>
+        <input id="city-run-routing-url" type="text" placeholder="Routing server URL">
+        <div class="form-row form-row-pair">
+          <button id="city-run-import-gpx" type="button">Import GPX</button>
+          <button id="city-run-export-gpx" type="button" disabled>Export GPX</button>
+        </div>
+        <input type="file" id="gpx-file-input" accept=".gpx,application/gpx+xml" class="hidden">
+        <p id="city-run-gpx-status" class="hint hidden"></p>
         <div class="form-row">
           <button id="city-run-dest-button" type="button">Use pinned point as destination</button>
         </div>

@@ -157,3 +157,46 @@ def test_plan_route_returns_none_on_malformed_responses():
         fetch = FakeFetch(payload=payload)
 
         assert routing.plan_route(35.0, 139.0, 35.6, 139.7, fetch) is None, payload
+
+
+# --- Section 2: configurable routing endpoint ---------------------------
+
+def test_plan_leg_uses_a_custom_base_url():
+    fetch = FakeFetch(payload=OSRM_PAYLOAD)
+
+    routing.plan_leg(
+        35.0, 139.0, random.Random(1), fetch,
+        speed_kmh=10.0, base_url="http://localhost:5000/route/v1/driving",
+    )
+
+    url = fetch.requests[0]["url"]
+    assert url.startswith("http://localhost:5000/route/v1/driving/")
+    assert "overview=full" in url
+
+
+def test_plan_route_uses_a_custom_base_url():
+    fetch = FakeFetch(payload=OSRM_PAYLOAD)
+
+    routing.plan_route(
+        35.0, 139.0, 35.6, 139.7, fetch,
+        base_url="https://routing.example.com/osrm/route/v1/driving",
+    )
+
+    url = fetch.requests[0]["url"]
+    assert url.startswith(
+        "https://routing.example.com/osrm/route/v1/driving/"
+    )
+    assert url.endswith(
+        "/139.000000,35.000000;139.700000,35.600000"
+        "?overview=full&geometries=geojson"
+    )
+
+
+def test_plan_leg_defaults_to_the_public_osrm_server():
+    fetch = FakeFetch(payload=OSRM_PAYLOAD)
+
+    routing.plan_leg(35.0, 139.0, random.Random(2), fetch, base_url=None)
+
+    assert fetch.requests[0]["url"].startswith(
+        "https://router.project-osrm.org/route/v1/driving/"
+    )
