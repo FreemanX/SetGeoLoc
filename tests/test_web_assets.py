@@ -248,7 +248,7 @@ def js_page(overrides=""):
         "}\n"
         "const elements = {\n"
         "  'search-input': el(), 'search-results': el(), 'name': el(),\n"
-        "  'add-form': el(), 'log': el(), 'location-table': el(),\n"
+        "  'add-form': el(), 'location-table': el(),\n  'log': el({appendChild: function (n) { this.childNodes.push(n); }}),\n"
         "  'no-locations': el()"
         + (",\n  " + overrides if overrides else "")
         + "\n};\n"
@@ -261,9 +261,9 @@ def js_page(overrides=""):
         "map = {setView: function () {}, removeLayer: function () {}};\n"
         "markerLayer = {clearLayers: function () {}, "
         "addLayer: function () {}};\n"
-        "function logTop() {\n"
+        "function logLatest() {\n"
         "  const n = byId('log').childNodes;\n"
-        "  return n.length ? n[0].textContent : '';\n"
+        "  return n.length ? n[n.length - 1].textContent : '';\n"
         "}\n"
     )
 
@@ -298,7 +298,7 @@ def test_validate_add_rejects_bad_input_and_accepts_valid_ranges():
         + "      validateAdd('Home', -90, 180),\n"
         + "      validateAdd('Home', 90, -180)],\n"
         + "    saved: saved,\n"
-        + "    status: logTop()}));\n"
+        + "    status: logLatest()}));\n"
         + "}, 0);"
     )
     result = run_app_js(statements)
@@ -348,7 +348,7 @@ def test_place_names_go_to_the_backend_search():
         + "setTimeout(function () {\n"
         + "  console.log(JSON.stringify({\n"
         + "    searches: searches,\n"
-        + "    statusText: logTop()}));\n"
+        + "    statusText: logLatest()}));\n"
         + "}, 0);"
     )
     result = run_app_js(statements)
@@ -695,12 +695,12 @@ def test_go_to_sends_the_pinned_point_to_the_device():
         + "goTo();\n"
         + "setTimeout(function () {\n"
         + "  console.log(JSON.stringify({\n"
-        + "    sent: sent, status: logTop()}));\n"
+        + "    sent: sent, status: logLatest()}));\n"
         + "}, 0);"
     )
     result = run_app_js(statements)
     assert result["sent"] == [["u", "35.5", "139.5"]]
-    assert result["status"] == "Sent point to test device."
+    assert result["status"] == "Sent 35.5000, 139.5000 to test device."
 
 
 def test_go_to_falls_back_to_typed_coordinates():
@@ -724,7 +724,7 @@ def test_go_to_without_a_point_asks_for_one():
         + "goTo();\n"
         + "setTimeout(function () {\n"
         + "  console.log(JSON.stringify({\n"
-        + "    sent: sent, status: logTop()}));\n"
+        + "    sent: sent, status: logLatest()}));\n"
         + "}, 0);"
     )
     result = run_app_js(statements)
@@ -745,7 +745,7 @@ LOC_ROW_B = ("{id: 'b', name: 'B', latitude: 3, longitude: 4,\n"
              "  utc_offset_minutes: 0, timezone: 'X'}")
 
 
-# The log panel keeps the newest message on top and drops the oldest.
+# The log panel reads top to bottom: history above, newest at the end.
 
 def test_log_panel_keeps_the_newest_message_first_and_caps():
     statements = (
@@ -759,7 +759,7 @@ def test_log_panel_keeps_the_newest_message_first_and_caps():
         + "  last: lines[lines.length - 1]}));"
     )
     result = run_app_js(statements)
-    assert result == {"first": "top", "count": 8, "last": "m4"}
+    assert result == {"first": "m4", "count": 8, "last": "top"}
 
 
 # The applied row is tinted in place; no text badge consumes a cell.

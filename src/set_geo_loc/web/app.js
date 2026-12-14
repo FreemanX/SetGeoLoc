@@ -45,8 +45,8 @@ function call(method) {
 
 let busyCount = 0;
 
-// The log panel keeps the newest message on top and a short history
-// behind it; the panel scrolls beyond the cap.
+// The log panel reads top to bottom like a terminal: history sits
+// above, the newest line lands at the bottom and the panel follows it.
 const LOG_LIMIT = 8;
 
 function setStatus(message, kind) {
@@ -55,10 +55,11 @@ function setStatus(message, kind) {
   const line = document.createElement('div');
   line.className = 'log-line' + (kind ? ' ' + kind : '');
   line.textContent = message;
-  log.insertBefore(line, log.firstChild);
+  log.appendChild(line);
   while (log.childNodes.length > LOG_LIMIT) {
-    log.removeChild(log.lastChild);
+    log.removeChild(log.firstChild);
   }
+  log.scrollTop = log.scrollHeight;
 }
 
 function setBusy(busy) {
@@ -504,10 +505,14 @@ function goTo() {
         return;
       }
       // A transient point belongs to no saved location, so the table's
-      // current badge must not mark any row.
+      // current highlight must not mark any row.
       state.lastAppliedId = null;
       renderLocations();
-      setStatus('Sent point to ' + device.name + '.', 'success');
+      setStatus(
+        'Sent ' + fmtCoord(target.latitude) + ', ' +
+        fmtCoord(target.longitude) + ' to ' + device.name + '.',
+        'success'
+      );
       return refreshDevicePosition();
     });
   });
@@ -580,7 +585,12 @@ function applyLocation(location) {
         return;
       }
       state.lastAppliedId = location.id;
-      setStatus('Applied "' + location.name + '" to ' + device.name + '.', 'success');
+      setStatus(
+        'Applied "' + location.name + '" at ' +
+        fmtCoord(location.latitude) + ', ' +
+        fmtCoord(location.longitude) + ' to ' + device.name + '.',
+        'success'
+      );
       return reloadLocations().then(refreshDevicePosition);
     });
   });
