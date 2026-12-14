@@ -475,6 +475,28 @@ def test_start_city_run_rejects_speed_out_of_range(tmp_path):
     assert city_run.calls == []
 
 
+def test_clear_stops_an_active_movement_run_first(tmp_path):
+    log = []
+
+    class LoggingRunner(FakeRunner):
+        def __call__(self, argv):
+            log.append(argv)
+            return FakeRunner.__call__(self, argv)
+
+    class LoggingCityRun(FakeCityRun):
+        def stop(self):
+            log.append("stop")
+            FakeCityRun.stop(self)
+
+    api = make_api(tmp_path, runner=LoggingRunner(), city_run=LoggingCityRun())
+    api.set_coordinates("udid-1", 35.0, 139.0)
+    api.start_city_run("udid-1", 10)
+    result = api.clear_location("udid-1")
+    assert result["ok"]
+    assert log[-2] == "stop"
+    assert log[-1][5] == "clear"
+
+
 def test_clear_location_forgets_the_last_applied_position(tmp_path):
     city_run = FakeCityRun()
     api = make_api(tmp_path, city_run=city_run)
@@ -486,7 +508,9 @@ def test_clear_location_forgets_the_last_applied_position(tmp_path):
     result = api.start_city_run(UDID, "10")
     assert result["ok"] is False
     assert "Set a location first" in result["error"]
-    assert city_run.calls == []
+    # The clear above stopped the idle player once; the failed start
+    # must not add anything.
+    assert city_run.calls == [("stop",)]
 
 
 def test_stop_city_run_stops_the_player_and_returns_its_status(tmp_path):

@@ -141,6 +141,9 @@ class Api:
 
     def clear_location(self, udid):
         try:
+            # An active movement run keeps pushing positions every step;
+            # stop it first so the clear is the last devicectl call.
+            self._city_run.stop()
             devicectl.clear_location(udid, runner=self._runner)
             self._last_applied = None
             return _ok()
