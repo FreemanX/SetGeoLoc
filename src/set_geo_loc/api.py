@@ -312,6 +312,8 @@ class Api:
         if not text.startswith("http://") and not text.startswith("https://"):
             return _fail("The routing URL must start with http:// or https://.")
         self._routing_url = text
+        if hasattr(self._city_run, "replan"):
+            self._city_run.replan()
         return _ok({"url": text})
 
     def start_city_run(self, udid, speed_kmh, dest_latitude=None,
@@ -393,6 +395,46 @@ class Api:
                 speed_kmh, "Speed (km/h)", SPEED_MIN_KMH, SPEED_MAX_KMH
             )
             self._city_run.set_speed(speed)
+            return _ok(self._city_run.status())
+        except Exception as exc:
+            return _fail(exc)
+
+    def set_city_run_destination(self, dest_latitude=None, dest_longitude=None):
+        """Set or clear the active run destination live."""
+        try:
+            dest = None
+            if dest_latitude is not None or dest_longitude is not None:
+                if dest_latitude is None or dest_longitude is None:
+                    return _fail("Destination needs both latitude and longitude.")
+                dest_lat = _to_float(dest_latitude, "Destination latitude")
+                dest_lon = _to_float(dest_longitude, "Destination longitude")
+                validate_coordinates(dest_lat, dest_lon)
+                dest = (dest_lat, dest_lon)
+            self._city_run.set_destination(dest)
+            return _ok(self._city_run.status())
+        except Exception as exc:
+            return _fail(exc)
+
+    def set_city_run_loop(self, loop):
+        """Toggle loop-back mode on an active run."""
+        try:
+            self._city_run.set_loop(bool(loop))
+            return _ok(self._city_run.status())
+        except Exception as exc:
+            return _fail(exc)
+
+    def set_city_run_natural_motion(self, enabled):
+        """Toggle natural motion on an active run."""
+        try:
+            self._city_run.set_natural_motion(bool(enabled))
+            return _ok(self._city_run.status())
+        except Exception as exc:
+            return _fail(exc)
+
+    def set_city_run_stationary_drift(self, enabled):
+        """Toggle stationary GPS drift on an active run."""
+        try:
+            self._city_run.set_stationary_drift(bool(enabled))
             return _ok(self._city_run.status())
         except Exception as exc:
             return _fail(exc)

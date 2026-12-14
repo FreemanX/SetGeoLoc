@@ -1359,6 +1359,63 @@ def test_advanced_settings_is_collapsed_by_default_with_info_tooltips():
     assert details.count('data-tip="') == 3
 
 
+def test_live_toggles_and_destination_update_running_simulation():
+    statements = (
+        js_page(
+            "'city-run-dest': el(), 'city-run-dest-button': el(),\n"
+            "  'city-run-loop': el({checked: false}),\n"
+            "  'city-run-natural': el({checked: false}),\n"
+            "  'city-run-drift': el({checked: false}),\n"
+            "  'city-run-status': el()"
+        )
+        + DEVICE_MARKER_STUBS
+        + "const calls = [];\n"
+        + "state.cityRunRunning = true;\n"
+        + "state.searchPin = {latitude: 35.1, longitude: 139.1};\n"
+        + "window.pywebview = {api: {\n"
+        + "  set_city_run_destination: function (lat, lon) {\n"
+        + "    calls.push(['dest', lat, lon]);\n"
+        + "    return Promise.resolve({ok: true, data: {\n"
+        + "      running: true, current: {lat: 35.0, lon: 139.0},\n"
+        + "      distance_m: 0, elapsed_s: 0, following_roads: true,\n"
+        + "      planned_path: lat ? [[35.0, 139.0], [35.1, 139.1]] : []}});\n"
+        + "  },\n"
+        + "  set_city_run_loop: function (v) {\n"
+        + "    calls.push(['loop', v]);\n"
+        + "    return Promise.resolve({ok: true, data: {\n"
+        + "      running: true, current: {lat: 35.0, lon: 139.0},\n"
+        + "      distance_m: 0, elapsed_s: 0, following_roads: true, planned_path: []}});\n"
+        + "  },\n"
+        + "  set_city_run_natural_motion: function (v) {\n"
+        + "    calls.push(['natural', v]);\n"
+        + "    return Promise.resolve({ok: true, data: {\n"
+        + "      running: true, current: {lat: 35.0, lon: 139.0},\n"
+        + "      distance_m: 0, elapsed_s: 0, following_roads: true}});\n"
+        + "  },\n"
+        + "  set_city_run_stationary_drift: function (v) {\n"
+        + "    calls.push(['drift', v]);\n"
+        + "    return Promise.resolve({ok: true, data: {\n"
+        + "      running: true, current: {lat: 35.0, lon: 139.0},\n"
+        + "      distance_m: 0, elapsed_s: 0, following_roads: false, planned_path: []}});\n"
+        + "  }\n"
+        + "}};\n"
+        + "onDestinationToggle();\n"
+        + "byId('city-run-loop').checked = true; onCityRunLoopChange();\n"
+        + "byId('city-run-natural').checked = true; onCityRunNaturalChange();\n"
+        + "byId('city-run-drift').checked = true; onCityRunDriftChange();\n"
+        + "setTimeout(function () {\n"
+        + "  console.log(JSON.stringify({calls: calls}));\n"
+        + "}, 0);"
+    )
+    result = run_app_js(statements)
+    assert result["calls"] == [
+        ["dest", "35.1", "139.1"],
+        ["loop", True],
+        ["natural", True],
+        ["drift", True],
+    ]
+
+
 # --- section 1: destinations, pause, per-device state, ergonomics ------
 
 def test_sort_devices_puts_connected_booted_devices_first():

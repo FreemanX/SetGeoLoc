@@ -392,6 +392,7 @@ def test_city_run_status_before_any_run_is_idle(tmp_path):
             "following_roads": False,
             "paused": False,
             "planned_path": [],
+            "destination": None,
             "error": None,
         },
     }
@@ -1192,3 +1193,36 @@ def test_set_routing_url_rejects_other_urls(tmp_path):
         assert result["ok"] is False, bad
         assert "must start with http:// or https://" in result["error"]
     assert api._routing_url == "https://router.project-osrm.org/route/v1/driving"
+
+
+def test_live_city_run_settings_endpoints(tmp_path):
+    class LiveFakeCityRun(FakeCityRun):
+        def set_destination(self, dest):
+            self.calls.append(("set_destination", dest))
+
+        def set_loop(self, loop):
+            self.calls.append(("set_loop", loop))
+
+        def set_natural_motion(self, enabled):
+            self.calls.append(("set_natural_motion", enabled))
+
+        def set_stationary_drift(self, enabled):
+            self.calls.append(("set_stationary_drift", enabled))
+
+    city_run = LiveFakeCityRun()
+    api = make_api(tmp_path, city_run=city_run)
+
+    assert api.set_city_run_destination("35.5", "139.5")["ok"] is True
+    assert api.set_city_run_destination(None, None)["ok"] is True
+    assert api.set_city_run_destination("35.5", None)["ok"] is False
+    assert api.set_city_run_loop(True)["ok"] is True
+    assert api.set_city_run_natural_motion(True)["ok"] is True
+    assert api.set_city_run_stationary_drift(True)["ok"] is True
+
+    assert city_run.calls == [
+        ("set_destination", (35.5, 139.5)),
+        ("set_destination", None),
+        ("set_loop", True),
+        ("set_natural_motion", True),
+        ("set_stationary_drift", True),
+    ]

@@ -280,6 +280,7 @@ def test_idle_status_shape():
         "following_roads": False,
         "paused": False,
         "planned_path": [],
+        "destination": None,
         "error": None,
     }
 
@@ -504,13 +505,18 @@ class GatedSleep:
         self.release.clear()
 
 
-def test_destination_run_stops_cleanly_on_arrival():
+def test_destination_run_continues_to_new_destination_on_arrival():
     dest = (35.01, 139.0)
-    plan_calls = []
+    dest_calls = []
+    leg_calls = []
 
-    def planner(latitude, longitude, dest_lat, dest_lon, speed_kmh):
-        plan_calls.append((latitude, longitude, dest_lat, dest_lon))
+    def dest_planner(latitude, longitude, dest_lat, dest_lon, speed_kmh):
+        dest_calls.append((latitude, longitude, dest_lat, dest_lon))
         return [(latitude, longitude), (dest_lat, dest_lon)]
+
+    def leg_planner(latitude, longitude, rng, speed_kmh):
+        leg_calls.append((latitude, longitude))
+        return [(latitude, longitude), (latitude + 0.002, longitude)]
 
     setter = RecordingSetter()
     stopper = StopAfter(50)
@@ -519,7 +525,8 @@ def test_destination_run_stops_cleanly_on_arrival():
         rng=random.Random(1),
         sleep=stopper,
         clock=lambda: 0.0,
-        plan_dest=planner,
+        plan_leg=leg_planner,
+        plan_dest=dest_planner,
     )
     stopper.player = player
 
@@ -529,10 +536,12 @@ def test_destination_run_stops_cleanly_on_arrival():
     status = player.status()
     assert status["running"] is False
     assert status["error"] is None
-    # The final pushed position is the destination itself.
-    assert setter.calls[-1] == ("UDID", dest[0], dest[1])
-    # One road leg was planned, straight toward the destination.
-    assert plan_calls == [(35.0, 139.0, dest[0], dest[1])]
+    assert status["destination"] is None
+    positions = [(lat, lon) for _, lat, lon in setter.calls]
+    assert dest in positions
+    assert dest_calls == [(35.0, 139.0, dest[0], dest[1])]
+    # After reaching dest without loop, it plans a new leg forward.
+    assert leg_calls and leg_calls[0] == dest
 
 
 def test_destination_run_loops_back_and_forth():
@@ -584,12 +593,14 @@ def test_destination_run_moves_in_a_straight_line_when_planning_fails():
     wait_until_stopped(player)
 
     positions = [(lat, lon) for _, lat, lon in setter.calls]
-    # Every step moves closer to the destination...
-    distances = [haversine_m(p, dest) for p in positions]
+    # Every step until arrival moves closer to the destination...
+    arrived_idx = positions.index(dest)
+    distances = [haversine_m(p, dest) for p in positions[: arrived_idx + 1]]
     assert all(b < a for a, b in zip(distances, distances[1:]))
-    # ...and the run stops on arrival at the destination.
-    assert positions[-1] == dest
+    # ...and after reaching dest without loop, it keeps moving beyond it.
+    assert len(positions) > arrived_idx + 1
     status = player.status()
+    assert status["destination"] is None
     assert status["error"] is None
     assert status["following_roads"] is False
     assert status["planned_path"] == []
@@ -758,6 +769,48 @@ def test_stop_while_paused_excludes_paused_time_and_clears_planned_path():
     assert status["paused"] is False
     assert status["elapsed_s"] == 5.0
     assert status["planned_path"] == []
+
+
+def test_set_destination_and_toggles_work_live_during_active_run():
+    dest_calls = []
+
+    def dest_planner(latitude, longitude, dest_lat, dest_lon, speed_kmh):
+        dest_calls.append((dest_lat, dest_lon))
+        return [(latitude, longitude), (dest_lat, dest_lon)]
+
+    gate = GatedSleep()
+    player = CityRun(
+        set_position=RecordingSetter(),
+        rng=random.Random(1),
+        sleep=gate,
+        clock=lambda: 0.0,
+        plan_leg=lambda lat, lon, rng, speed: [(lat, lon), (lat + 0.002, lon)],
+        plan_dest=dest_planner,
+    )
+
+    player.start("UDID", 35.0, 139.0, 36.0)
+    assert gate.entered.wait(timeout=2.0)
+
+    # Set a destination live: planned_path updates immediately.
+    player.set_destination((35.05, 139.05))
+    status = player.status()
+    assert status["destination"] == {"lat": 35.05, "lon": 139.05}
+    assert status["planned_path"][-1] == [35.05, 139.05]
+    assert dest_calls == [(35.05, 139.05)]
+
+    # Toggle loop, natural motion, and stationary drift live.
+    player.set_loop(True)
+    player.set_natural_motion(True)
+    player.set_stationary_drift(True)
+    assert player.status()["planned_path"] == []
+
+    # Disabling stationary drift replans immediately.
+    player.set_stationary_drift(False)
+    assert player.status()["planned_path"][-1] == [35.05, 139.05]
+
+    player.request_stop()
+    gate.release.set()
+    wait_until_stopped(player)
 
 
 # --- Section 2: background prefetch, snap-in, natural motion,

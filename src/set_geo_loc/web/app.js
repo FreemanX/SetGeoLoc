@@ -1324,14 +1324,51 @@ function onDestinationToggle() {
     fmtCoord(state.runDestination.longitude);
   byId('city-run-dest-button').textContent = 'Clear destination';
   updateActionState();
+  if (state.cityRunRunning) {
+    const dest = state.runDestination;
+    runBusy(function () {
+      return call(
+        'set_city_run_destination',
+        String(dest.latitude),
+        String(dest.longitude)
+      ).then(function (result) {
+        if (!result.ok) {
+          setStatus(result.error, 'error');
+          return;
+        }
+        updateCityRunLine(result.data);
+        updatePlannedRoute(result.data);
+        setStatus('Destination updated for active run.', 'success');
+      });
+    });
+  }
 }
 
-function clearRunDestination() {
+function resetRunDestinationDisplay() {
   state.runDestination = null;
   byId('city-run-dest').textContent = 'No destination: free roam.';
   byId('city-run-dest-button').textContent =
     'Use pinned point as destination';
   updateActionState();
+}
+
+function clearRunDestination() {
+  resetRunDestinationDisplay();
+  if (state.cityRunRunning) {
+    runBusy(function () {
+      return call('set_city_run_destination', null, null).then(
+        function (result) {
+          if (!result.ok) {
+            setStatus(result.error, 'error');
+            return;
+          }
+          updateCityRunLine(result.data);
+          updatePlannedRoute(result.data);
+          setStatus('Destination cleared; continuing free roam.', 'info');
+        }
+      );
+    });
+  }
 }
 
 function startCityRun() {
@@ -1459,6 +1496,53 @@ function onCityRunSpeedChange() {
   });
 }
 
+function onCityRunLoopChange() {
+  const checked = Boolean(byId('city-run-loop').checked);
+  savePrefs({ cityRunLoop: checked });
+  if (!state.cityRunRunning) return;
+  runBusy(function () {
+    return call('set_city_run_loop', checked).then(function (result) {
+      if (!result.ok) {
+        setStatus(result.error, 'error');
+        return;
+      }
+      updateCityRunLine(result.data);
+      updatePlannedRoute(result.data);
+    });
+  });
+}
+
+function onCityRunNaturalChange() {
+  const checked = Boolean(byId('city-run-natural').checked);
+  savePrefs({ cityRunNatural: checked });
+  if (!state.cityRunRunning) return;
+  runBusy(function () {
+    return call('set_city_run_natural_motion', checked).then(function (result) {
+      if (!result.ok) {
+        setStatus(result.error, 'error');
+        return;
+      }
+      updateCityRunLine(result.data);
+    });
+  });
+}
+
+function onCityRunDriftChange() {
+  const checked = Boolean(byId('city-run-drift').checked);
+  savePrefs({ cityRunDrift: checked });
+  if (!state.cityRunRunning) return;
+  runBusy(function () {
+    return call('set_city_run_stationary_drift', checked).then(function (result) {
+      if (!result.ok) {
+        setStatus(result.error, 'error');
+        return;
+      }
+      updateCityRunLine(result.data);
+      updatePlannedRoute(result.data);
+    });
+  });
+}
+
 // The routing URL is a plain OSRM-compatible base; an empty field
 // keeps the previous server. The value persists across sessions.
 
@@ -1567,6 +1651,10 @@ function pollCityRunStatus() {
     updateCityRunLine(result.data);
     trackDeviceOnStatus(result.data);
     updatePlannedRoute(result.data);
+    if (result.data.running && result.data.destination === null &&
+        state.runDestination !== null) {
+      resetRunDestinationDisplay();
+    }
     if (followDevice && result.data.current) {
       map.panTo([result.data.current.lat, result.data.current.lon]);
     }
@@ -1731,6 +1819,8 @@ function applyPrefs() {
   if (isFinite(speed) && speed >= 0.5 && speed <= 40) {
     byId('city-run-speed').value = String(speed);
   }
+  const loopEl = byId('city-run-loop');
+  if (loopEl) loopEl.checked = prefs.cityRunLoop === true;
   const natural = byId('city-run-natural');
   if (natural) natural.checked = prefs.cityRunNatural === true;
   const drift = byId('city-run-drift');
@@ -1771,12 +1861,9 @@ function init() {
   byId('city-run-pause-button').addEventListener('click', toggleCityRunPause);
   byId('city-run-speed').addEventListener('change', onCityRunSpeedChange);
   byId('city-run-stop-button').addEventListener('click', stopCityRun);
-  byId('city-run-natural').addEventListener('change', function () {
-    savePrefs({ cityRunNatural: byId('city-run-natural').checked });
-  });
-  byId('city-run-drift').addEventListener('change', function () {
-    savePrefs({ cityRunDrift: byId('city-run-drift').checked });
-  });
+  byId('city-run-loop').addEventListener('change', onCityRunLoopChange);
+  byId('city-run-natural').addEventListener('change', onCityRunNaturalChange);
+  byId('city-run-drift').addEventListener('change', onCityRunDriftChange);
   byId('city-run-routing-url').addEventListener('change', onRoutingUrlChange);
   byId('city-run-import-gpx').addEventListener('click', onImportGpxClick);
   byId('gpx-file-input').addEventListener('change', onGpxFileChosen);

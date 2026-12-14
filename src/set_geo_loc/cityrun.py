@@ -245,8 +245,9 @@ class CityRun:
         self._skip_steps_remaining = 0
         self._prev_bearing = None
         # Stationary drift: the device wanders within a few meters of
-        # the start instead of following a route; off by default.
+        # the drift anchor instead of following a route; off by default.
         self._stationary_drift = False
+        self._drift_origin = None
         # GPX mode: the run follows an imported polyline (no planner).
         self._gpx_mode = False
         self._gpx_points = None
@@ -301,6 +302,7 @@ class CityRun:
             self._skip_steps_remaining = 0
             self._prev_bearing = None
             self._stationary_drift = bool(stationary_drift)
+            self._drift_origin = self._start
             self._prefetch_result = None
             self._prefetch_thread = None
             self._leg_counter = 0
@@ -365,6 +367,67 @@ class CityRun:
         with self._lock:
             self._speed_kmh = speed_kmh
 
+    def set_destination(self, dest):
+        """Set or clear the destination live and replan the active leg."""
+        normalized = tuple(dest) if dest is not None else None
+        with self._lock:
+            self._dest = normalized
+            self._target = normalized
+            if normalized is not None:
+                self._gpx_mode = False
+                self._gpx_points = None
+            stop_flag = self._stop_flag if self._running else None
+        with self._prefetch_lock:
+            self._prefetch_result = None
+        if stop_flag is not None:
+            self._begin_leg(stop_flag)
+
+    def set_loop(self, loop):
+        """Toggle loop-back mode live."""
+        with self._lock:
+            self._loop = bool(loop)
+        with self._prefetch_lock:
+            self._prefetch_result = None
+
+    def set_natural_motion(self, enabled):
+        """Toggle natural speed variation and turn pauses live."""
+        with self._lock:
+            self._natural_motion = bool(enabled)
+            if not self._natural_motion:
+                self._skip_steps_remaining = 0
+                self._prev_bearing = None
+
+    def set_stationary_drift(self, enabled):
+        """Toggle stationary GPS drift live."""
+        enabled = bool(enabled)
+        with self._lock:
+            was_drift = self._stationary_drift
+            self._stationary_drift = enabled
+            stop_flag = self._stop_flag if self._running else None
+            if enabled and not was_drift:
+                if self._lat is not None and self._lon is not None:
+                    self._drift_origin = (self._lat, self._lon)
+                self._path = None
+                self._leg_traveled = 0.0
+                self._leg_total = None
+        with self._prefetch_lock:
+            self._prefetch_result = None
+        if not enabled and was_drift and stop_flag is not None:
+            self._begin_leg(stop_flag)
+
+    def replan(self):
+        """Replan the active leg (e.g. after switching routing server)."""
+        with self._lock:
+            stop_flag = (
+                self._stop_flag
+                if self._running and not self._stationary_drift and not self._gpx_mode
+                else None
+            )
+        with self._prefetch_lock:
+            self._prefetch_result = None
+        if stop_flag is not None:
+            self._begin_leg(stop_flag)
+
     def status(self):
         """Snapshot of the run: positions, distance, elapsed time, error."""
         with self._lock:
@@ -391,6 +454,11 @@ class CityRun:
                 "following_roads": self._path is not None,
                 "paused": self._paused,
                 "planned_path": self._planned_path(),
+                "destination": (
+                    {"lat": self._dest[0], "lon": self._dest[1]}
+                    if self._dest is not None
+                    else None
+                ),
                 "error": self._error,
             }
 
@@ -494,8 +562,10 @@ class CityRun:
                 # Swap between the destination and the run's start point.
                 self._target = self._start if target == self._dest else self._dest
                 return "continue"
-            _LOGGER.info("destination reached")
-            return "finished"
+            _LOGGER.info("destination reached; continuing to a new destination")
+            self._dest = None
+            self._target = None
+            return "continue"
 
     def _push(self, stop_flag, udid, latitude, longitude):
         """Send one position, retrying transient connection failures.
@@ -798,10 +868,11 @@ class CityRun:
         The wander stays inside the drift band: past the outer bound it
         steers back toward the start, inside it takes a random heading.
         """
+        anchor = self._drift_origin or self._start
         current = (self._lat, self._lon)
-        offset = haversine_m(self._start, current)
+        offset = haversine_m(anchor, current)
         if offset > STATIONARY_DRIFT_MAX_M:
-            heading = bearing_rad(current, self._start)
+            heading = bearing_rad(current, anchor)
         else:
             heading = self._rng.uniform(0.0, 2.0 * math.pi)
         position = destination_point(
