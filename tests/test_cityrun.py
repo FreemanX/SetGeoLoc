@@ -216,6 +216,7 @@ def test_start_while_running_replaces_the_previous_run():
 
     player.start("UDID-A", 35.0, 139.0, 10.0)
     assert player.status()["running"] is True
+    wait_for_call(setter, "UDID-A")
 
     player.start("UDID-B", 34.0, 138.0, 12.0)
 
@@ -400,3 +401,72 @@ def test_a_zero_length_route_is_rejected_like_a_failed_plan():
 
     assert player.status()["following_roads"] is False
     assert len(setter.calls) == 4  # the start plus three wander steps
+
+
+def test_stop_during_retry_sleep_prevents_second_push():
+    from set_geo_loc.devicectl import DeviceCtlError
+
+    calls = []
+    player_ref = []
+
+    def setter(udid, latitude, longitude):
+        calls.append((udid, latitude, longitude))
+        raise DeviceCtlError("blip")
+
+    def sleep_and_stop(seconds):
+        player_ref[0].request_stop()
+
+    player = CityRun(
+        set_position=setter,
+        rng=random.Random(1),
+        sleep=sleep_and_stop,
+        clock=lambda: 0.0,
+    )
+    player_ref.append(player)
+    player.start("UDID", 35.0, 139.0, 10.0)
+    wait_until_stopped(player)
+
+    assert len(calls) == 1
+    assert player.status()["error"] is None
+
+
+def test_stop_during_leg_planning_prevents_subsequent_push():
+    calls = []
+    player_ref = []
+
+    def planner(latitude, longitude, rng, speed_kmh):
+        if len(calls) >= 1:
+            player_ref[0].request_stop()
+        return [(35.0, 139.0), (35.001, 139.0)]
+
+    player = CityRun(
+        set_position=lambda udid, lat, lon: calls.append((udid, lat, lon)),
+        rng=random.Random(1),
+        sleep=lambda seconds: None,
+        clock=lambda: 0.0,
+        plan_leg=planner,
+    )
+    player_ref.append(player)
+    player.start("UDID", 35.0, 139.0, 10.0)
+    wait_until_stopped(player)
+
+    # Stopped during the initial leg plan: only the start position was pushed.
+    assert len(calls) == 1
+    assert player.status()["running"] is False
+
+
+def test_destination_point_wraps_antimeridian_and_clamps_poles():
+    from set_geo_loc.cityrun import destination_point, haversine_m
+
+    lat, lon = destination_point(0.0, 179.999, math.pi / 2, 1000.0)
+    assert -90.0 <= lat <= 90.0
+    assert -180.0 <= lon <= 180.0
+    assert lon < 0.0
+
+    pole_lat, pole_lon = destination_point(90.0, 0.0, math.pi / 4, 500.0)
+    assert -90.0 <= pole_lat <= 90.0
+    assert -180.0 <= pole_lon <= 180.0
+
+    # Antipodal points must not raise math domain error.
+    dist = haversine_m((0.0, 0.0), (0.0, 180.0))
+    assert dist > 0.0

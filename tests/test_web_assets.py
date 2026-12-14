@@ -1117,3 +1117,170 @@ def test_first_result_is_pinned_as_soon_as_the_dropdown_fills():
     )
     result = run_app_js(statements)
     assert result["pinName"] == "A"
+
+
+def test_clear_and_go_to_stop_active_run_so_poll_cannot_revert_marker():
+    statements = (
+        js_page("'city-run-status': el()")
+        + DEVICE_MARKER_STUBS
+        + "state.devices = [{name: 'test device', udid: 'u'}];\n"
+        + "state.selectedUdid = 'u';\n"
+        + "state.cityRunRunning = true;\n"
+        + "followDevice = true;\n"
+        + "state.devicePosition = {latitude: 35.0, longitude: 139.0};\n"
+        + "window.pywebview = {api: {\n"
+        + "  clear_location: function () {\n"
+        + "    return Promise.resolve({ok: true});\n"
+        + "  },\n"
+        + "  set_coordinates: function () {\n"
+        + "    return Promise.resolve({ok: true});\n"
+        + "  },\n"
+        + "  list_locations: function () {\n"
+        + "    return Promise.resolve({ok: true, data: []});\n"
+        + "  },\n"
+        + "  device_position: function () {\n"
+        + "    return Promise.resolve({ok: true, data: state.nextDevicePos});\n"
+        + "  },\n"
+        + "  city_run_status: function () {\n"
+        + "    return Promise.resolve({ok: true, data: {\n"
+        + "      running: false, start: {lat: 35.0, lon: 139.0},\n"
+        + "      current: {lat: 35.0, lon: 139.0}, distance_m: 10,\n"
+        + "      elapsed_s: 5, following_roads: false, error: null}});\n"
+        + "  }}};\n"
+        + "state.nextDevicePos = null;\n"
+        + "clearSimulatedLocation();\n"
+        + "setTimeout(function () {\n"
+        + "  pollCityRunStatus();\n"
+        + "  setTimeout(function () {\n"
+        + "    const afterClear = {\n"
+        + "      running: state.cityRunRunning,\n"
+        + "      follow: followDevice,\n"
+        + "      pos: state.devicePosition,\n"
+        + "      trailLen: deviceTrailPoints.length\n"
+        + "    };\n"
+        + "    state.cityRunRunning = true;\n"
+        + "    followDevice = true;\n"
+        + "    state.searchPin = {latitude: 48.85, longitude: 2.35};\n"
+        + "    state.nextDevicePos = {latitude: 48.85, longitude: 2.35};\n"
+        + "    goTo();\n"
+        + "    setTimeout(function () {\n"
+        + "      pollCityRunStatus();\n"
+        + "      setTimeout(function () {\n"
+        + "        console.log(JSON.stringify({\n"
+        + "          afterClear: afterClear,\n"
+        + "          afterGoTo: {\n"
+        + "            running: state.cityRunRunning,\n"
+        + "            follow: followDevice,\n"
+        + "            pos: state.devicePosition\n"
+        + "          }\n"
+        + "        }));\n"
+        + "      }, 0);\n"
+        + "    }, 0);\n"
+        + "  }, 0);\n"
+        + "}, 0);"
+    )
+    result = run_app_js(statements)
+    assert result["afterClear"] == {
+        "running": False,
+        "follow": False,
+        "pos": None,
+        "trailLen": 0,
+    }
+    assert result["afterGoTo"] == {
+        "running": False,
+        "follow": False,
+        "pos": {"latitude": 48.85, "longitude": 2.35},
+    }
+
+
+def test_save_edit_rejects_empty_coordinates_without_saving_zero():
+    statements = (
+        js_page()
+        + "const calls = [];\n"
+        + "window.pywebview = {api: {update_location: function () {\n"
+        + "  calls.push(Array.prototype.slice.call(arguments));\n"
+        + "  return Promise.resolve({ok: true});\n"
+        + "}}};\n"
+        + "saveEdit({name: {value: 'Home'}, latitude: {value: ''},\n"
+        + "  longitude: {value: '139.7'}}, {id: 'loc-1', name: 'Home'});\n"
+        + "saveEdit({name: {value: 'Home'}, latitude: {value: '35.6'},\n"
+        + "  longitude: {value: '   '}}, {id: 'loc-1', name: 'Home'});\n"
+        + "console.log(JSON.stringify({calls: calls, status: logLatest()}));"
+    )
+    result = run_app_js(statements)
+    assert result["calls"] == []
+    assert "Latitude and longitude must be numbers." in result["status"]
+
+
+def test_empty_search_results_keep_dropdown_hidden():
+    statements = (
+        js_page("'search-results': searchSelectStub()")
+        + SEARCH_SELECT_STUB
+        + "renderSearchResults([]);\n"
+        + "const sel = byId('search-results');\n"
+        + "console.log(JSON.stringify({\n"
+        + "  hidden: sel.classes.indexOf('hidden') >= 0,\n"
+        + "  count: sel.children.length}));"
+    )
+    result = run_app_js(statements)
+    assert result == {"hidden": True, "count": 0}
+
+
+def test_watch_store_changes_skips_while_editing_and_syncs_on_reload():
+    statements = (
+        js_page(TABLE_STUB)
+        + "let listCalls = 0;\n"
+        + "let token = 't1';\n"
+        + "window.pywebview = {api: {\n"
+        + "  list_locations: function () {\n"
+        + "    listCalls++;\n"
+        + "    return Promise.resolve({ok: true, data: []});\n"
+        + "  },\n"
+        + "  store_change_token: function () {\n"
+        + "    return Promise.resolve({ok: true, data: token});\n"
+        + "  }}};\n"
+        + "reloadLocations();\n"
+        + "setTimeout(function () {\n"
+        + "  const afterInitial = listCalls;\n"
+        + "  token = 't2';\n"
+        + "  state.editingId = 'a';\n"
+        + "  watchStoreChanges();\n"
+        + "  setTimeout(function () {\n"
+        + "    const whileEditing = listCalls;\n"
+        + "    state.editingId = null;\n"
+        + "    watchStoreChanges();\n"
+        + "    setTimeout(function () {\n"
+        + "      console.log(JSON.stringify({\n"
+        + "        afterInitial: afterInitial,\n"
+        + "        whileEditing: whileEditing,\n"
+        + "        afterEditEnd: listCalls}));\n"
+        + "    }, 0);\n"
+        + "  }, 0);\n"
+        + "}, 0);"
+    )
+    result = run_app_js(statements)
+    assert result == {"afterInitial": 1, "whileEditing": 1, "afterEditEnd": 2}
+
+
+def test_open_row_menu_clamps_to_viewport_when_near_bottom():
+    statements = (
+        js_page()
+        + CREATED_COLLECTOR
+        + "window.innerWidth = 800;\n"
+        + "window.innerHeight = 400;\n"
+        + "document.body = el({appendChild: function (n) {\n"
+        + "  n.getBoundingClientRect = function () {\n"
+        + "    return {left: 0, top: 0, right: 120, bottom: 70, width: 120, height: 70};\n"
+        + "  };\n"
+        + "  this.childNodes.push(n);\n"
+        + "}});\n"
+        + "const anchor = el({getBoundingClientRect: function () {\n"
+        + "  return {left: 600, top: 360, right: 640, bottom: 384};\n"
+        + "}});\n"
+        + "openRowMenu(anchor, {id: 'loc-1', name: 'Home'});\n"
+        + "const menu = document.body.childNodes[0];\n"
+        + "console.log(JSON.stringify({top: menu.style.top, left: menu.style.left}));"
+    )
+    result = run_app_js(statements)
+    # 360 - 4 - 70 = 286px (flipped above the anchor instead of clipping below 400px).
+    assert result == {"top": "286px", "left": "520px"}

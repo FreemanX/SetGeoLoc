@@ -75,9 +75,13 @@ def destination_point(latitude, longitude, bearing_rad, distance_m):
     new_lat = latitude + math.degrees(
         distance_m * math.cos(bearing_rad) / EARTH_RADIUS_M
     )
+    cos_lat = max(math.cos(lat_rad), 1e-12)
     new_lon = longitude + math.degrees(
-        distance_m * math.sin(bearing_rad) / (EARTH_RADIUS_M * math.cos(lat_rad))
+        distance_m * math.sin(bearing_rad) / (EARTH_RADIUS_M * cos_lat)
     )
+    new_lat = max(-90.0, min(90.0, new_lat))
+    if new_lon > 180.0 or new_lon < -180.0:
+        new_lon = ((new_lon + 180.0) % 360.0) - 180.0
     return new_lat, new_lon
 
 
@@ -89,7 +93,7 @@ def haversine_m(point_a, point_b):
         math.sin((lat2 - lat1) / 2) ** 2
         + math.cos(lat1) * math.cos(lat2) * math.sin((lon2 - lon1) / 2) ** 2
     )
-    return 2 * EARTH_RADIUS_M * math.asin(math.sqrt(h))
+    return 2 * EARTH_RADIUS_M * math.asin(math.sqrt(min(1.0, h)))
 
 
 class RoadPath:
@@ -205,6 +209,11 @@ class CityRun:
         if thread is not None:
             thread.join(timeout=self._join_timeout)
 
+    def is_current_thread(self):
+        """Return True if called from the active run's thread."""
+        with self._lock:
+            return self._thread is threading.current_thread()
+
     def status(self):
         """Snapshot of the run: positions, distance, elapsed time, error."""
         with self._lock:
@@ -240,12 +249,15 @@ class CityRun:
 
     def _run_steps(self, stop_flag, udid, latitude, longitude):
         try:
-            self._push(stop_flag, udid, latitude, longitude)
+            if not self._push(stop_flag, udid, latitude, longitude):
+                self._finish(stop_flag, None)
+                return
         except Exception as exc:
             self._finish(stop_flag, str(exc))
             return
-        self._begin_leg(stop_flag)
-        while True:
+        if not stop_flag.is_set():
+            self._begin_leg(stop_flag)
+        while not stop_flag.is_set():
             self._sleep(STEP_SECONDS)
             if stop_flag.is_set():
                 break
@@ -256,19 +268,29 @@ class CityRun:
             position, leg_ended = step
             if leg_ended:
                 self._begin_leg(stop_flag)
+                if stop_flag.is_set():
+                    break
             try:
-                self._push(stop_flag, udid, position[0], position[1])
+                if not self._push(stop_flag, udid, position[0], position[1]):
+                    self._finish(stop_flag, None)
+                    return
             except Exception as exc:
                 self._finish(stop_flag, str(exc))
                 return
         self._finish(stop_flag, None)
 
     def _push(self, stop_flag, udid, latitude, longitude):
-        """Send one position, retrying transient connection failures."""
+        """Send one position, retrying transient connection failures.
+
+        Returns True if the position was pushed, False if stop_flag was
+        already set before pushing.
+        """
         for attempt in range(POSITION_PUSH_RETRIES + 1):
+            if stop_flag.is_set():
+                return False
             try:
                 self._set_position(udid, latitude, longitude)
-                return
+                return True
             except DeviceCtlError as exc:
                 if attempt >= POSITION_PUSH_RETRIES or stop_flag.is_set():
                     raise
@@ -276,6 +298,7 @@ class CityRun:
                     "position push failed (attempt %d of %d): %s",
                     attempt + 1, POSITION_PUSH_RETRIES + 1, exc)
                 self._sleep(POSITION_PUSH_RETRY_SECONDS)
+        return False
 
     def _begin_leg(self, stop_flag):
         """Plan and install the next leg from the current position.

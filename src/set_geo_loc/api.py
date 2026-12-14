@@ -8,6 +8,7 @@ runner, store path, timezone lookup and clock are injectable for tests.
 import json
 import logging
 import math
+import threading
 import urllib.parse
 import urllib.request
 import webbrowser
@@ -79,7 +80,12 @@ class Api:
         # report a device's active simulation or real GPS position, so the
         # movement simulation can only start from a position the app set
         # itself (and cleared positions are forgotten).
+        self._position_lock = threading.Lock()
         self._last_applied = None
+        # Guards against a timed-out CityRun thread finishing a devicectl
+        # call after set_location/set_coordinates/clear_location stopped it.
+        self._accept_sim_position = False
+        self._log_window = None
         self._city_run = city_run if city_run is not None else CityRun(
             set_position=self._set_simulated_position,
             plan_leg=lambda lat, lon, rng, speed: routing.plan_leg(
@@ -125,15 +131,27 @@ class Api:
         except Exception as exc:
             return _fail(exc)
 
+    def _on_log_window_closed(self):
+        self._log_window = None
+
     def open_log_window(self):
         """Open the full log in a second window with selectable text."""
         try:
             import webview
 
+            existing = self._log_window
+            windows = getattr(webview, "windows", None)
+            if existing is not None and (windows is None or existing in windows):
+                existing.show()
+                return _ok()
             window = webview.create_window(
                 "set-geo-loc log", str(LOG_PAGE_PATH),
                 js_api=self, width=760, height=560, text_select=True,
             )
+            self._log_window = window
+            events = getattr(window, "events", None)
+            if events is not None and hasattr(events, "closed"):
+                events.closed += self._on_log_window_closed
             window.show()
             return _ok()
         except Exception as exc:
@@ -152,11 +170,14 @@ class Api:
             record = self._find_location(location_id)
             # An active movement run would overwrite the applied location;
             # stop it fully before sending the new one.
+            with self._position_lock:
+                self._accept_sim_position = False
             self._city_run.stop()
             devicectl.set_location(
                 udid, record["latitude"], record["longitude"], runner=self._runner
             )
-            self._last_applied = (record["latitude"], record["longitude"])
+            with self._position_lock:
+                self._last_applied = (record["latitude"], record["longitude"])
             return _ok({"name": record["name"]})
         except Exception as exc:
             return _fail(exc)
@@ -169,11 +190,14 @@ class Api:
             validate_coordinates(lat, lon)
             # A running movement simulation would overwrite the point the
             # user just chose; stop it before sending the new one.
+            with self._position_lock:
+                self._accept_sim_position = False
             self._city_run.stop()
             devicectl.set_location(
                 udid, lat, lon, runner=self._runner
             )
-            self._last_applied = (lat, lon)
+            with self._position_lock:
+                self._last_applied = (lat, lon)
             return _ok()
         except Exception as exc:
             return _fail(exc)
@@ -182,9 +206,12 @@ class Api:
         try:
             # An active movement run keeps pushing positions every step;
             # stop it first so the clear is the last devicectl call.
+            with self._position_lock:
+                self._accept_sim_position = False
             self._city_run.stop()
             devicectl.clear_location(udid, runner=self._runner)
-            self._last_applied = None
+            with self._position_lock:
+                self._last_applied = None
             return _ok()
         except Exception as exc:
             return _fail(exc)
@@ -215,6 +242,11 @@ class Api:
                 f"{NOMINATIM_SEARCH_URL}?{params}",
                 {"User-Agent": routing.USER_AGENT},
             )
+            if not isinstance(items, list):
+                if isinstance(items, dict) and isinstance(items.get("error"), dict):
+                    msg = items["error"].get("message") or str(items["error"])
+                    return _fail(f"Place search failed: {msg}")
+                return _fail("Place search failed: unexpected response from Nominatim.")
             return _ok([
                 {
                     "name": item["display_name"],
@@ -234,13 +266,17 @@ class Api:
         the device's active simulation or real GPS position, so the only
         meaningful start is the position this app set last.
         """
-        if self._last_applied is None:
+        with self._position_lock:
+            last_applied = self._last_applied
+        if last_applied is None:
             return _fail("No location set on the device. Set a location first.")
         try:
             speed = _to_ranged_float(
                 speed_kmh, "Speed (km/h)", SPEED_MIN_KMH, SPEED_MAX_KMH
             )
-            latitude, longitude = self._last_applied
+            latitude, longitude = last_applied
+            with self._position_lock:
+                self._accept_sim_position = True
             self._city_run.start(udid, latitude, longitude, speed)
             return _ok(self._city_run.status())
         except Exception as exc:
@@ -268,9 +304,11 @@ class Api:
         the app's own record: set by set_location and kept moving by the
         movement simulation, cleared by clear_location.
         """
-        if self._last_applied is None:
+        with self._position_lock:
+            last_applied = self._last_applied
+        if last_applied is None:
             return _ok(None)
-        latitude, longitude = self._last_applied
+        latitude, longitude = last_applied
         return _ok({"latitude": latitude, "longitude": longitude})
 
     def open_external(self, url):
@@ -294,8 +332,11 @@ class Api:
         devicectl.set_location(udid, latitude, longitude, runner=self._runner)
         # The simulation moved the device, so the app's record of the
         # last set position moves with it; the next run continues from
-        # there instead of jumping back to its start.
-        self._last_applied = (latitude, longitude)
+        # there instead of jumping back to its start. Ignore late updates
+        # from a thread whose stop timed out or was superseded.
+        with self._position_lock:
+            if self._accept_sim_position and self._city_run.is_current_thread():
+                self._last_applied = (latitude, longitude)
 
     def _find_location(self, location_id):
         for record in self._store.list():

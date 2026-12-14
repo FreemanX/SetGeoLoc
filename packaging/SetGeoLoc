@@ -5,11 +5,25 @@
 # first launch, then start the app from it.
 DIR="$(cd "$(dirname "$0")/../../.." && pwd)"
 cd "$DIR" || exit 1
+# Finder launches GUI apps with a minimal PATH that omits Homebrew and
+# user-local bin directories where uv is typically installed.
+export PATH="$HOME/.local/bin:$HOME/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
+
+show_error() {
+  echo "$1" >&2
+  if [ ! -t 2 ] && command -v osascript >/dev/null 2>&1; then
+    osascript -e 'on run argv' -e 'display alert "set-geo-loc" message (item 1 of argv) as critical' -e 'end run' "$1" >/dev/null 2>&1 || true
+  fi
+}
+
 if [ ! -x "$DIR/.venv/bin/set-geo-loc" ]; then
   if ! command -v uv >/dev/null 2>&1; then
-    echo "uv is required to run set-geo-loc: https://docs.astral.sh/uv/getting-started/installation/" >&2
+    show_error "uv is required to run set-geo-loc: https://docs.astral.sh/uv/getting-started/installation/"
     exit 1
   fi
-  uv sync || exit 1
+  if ! uv sync; then
+    show_error "Failed to set up the Python environment with uv sync."
+    exit 1
+  fi
 fi
 exec "$DIR/.venv/bin/set-geo-loc"

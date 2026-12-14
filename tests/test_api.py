@@ -722,3 +722,78 @@ def test_set_coordinates_rejects_bad_numbers_without_running_devicectl(tmp_path)
     assert api.set_coordinates(UDID, "abc", "0")["ok"] is False
 
     assert runner.calls == []
+
+
+def test_timed_out_city_run_step_cannot_overwrite_cleared_position(tmp_path):
+    import threading
+
+    entered = threading.Event()
+    release = threading.Event()
+
+    class SlowStepRunner(FakeRunner):
+        def __call__(self, argv):
+            if "coordinate" in argv and not entered.is_set():
+                entered.set()
+                release.wait(timeout=5.0)
+            return super().__call__(argv)
+
+    runner = SlowStepRunner()
+    api = Api(runner=runner, store_path=tmp_path / "locations.json")
+    api._city_run = CityRun(
+        set_position=api._set_simulated_position,
+        sleep=lambda seconds: None,
+        clock=lambda: 0.0,
+        join_timeout=0.05,
+    )
+    with api._position_lock:
+        api._last_applied = (35.0, 139.0)
+
+    api.start_city_run(UDID, "10")
+    assert entered.wait(timeout=2.0)
+
+    # clear_location times out waiting on the blocked devicectl call, then clears.
+    cleared = api.clear_location(UDID)
+    assert cleared["ok"] is True
+    assert api.device_position()["data"] is None
+
+    # Now the old thread's devicectl call finishes; it must not restore _last_applied.
+    release.set()
+    api._city_run._thread.join(timeout=2.0)
+    assert api.device_position()["data"] is None
+
+
+def test_search_places_handles_nominatim_error_object(tmp_path):
+    fetch = FakeFetch(payload={"error": {"code": 429, "message": "Rate limited"}})
+    api = make_api(tmp_path, fetch_json=fetch)
+
+    result = api.search_places("Tokyo")
+
+    assert result["ok"] is False
+    assert "Rate limited" in result["error"]
+
+
+def test_open_log_window_reuses_existing_open_window(tmp_path, monkeypatch):
+    import sys
+    from types import SimpleNamespace
+
+    created = []
+    shown = []
+
+    class FakeWindow:
+        def show(self):
+            shown.append(self)
+
+    def fake_create_window(title, url, **kwargs):
+        win = FakeWindow()
+        created.append(win)
+        fake_webview.windows.append(win)
+        return win
+
+    fake_webview = SimpleNamespace(create_window=fake_create_window, windows=[])
+    monkeypatch.setitem(sys.modules, "webview", fake_webview)
+
+    api = make_api(tmp_path)
+    assert api.open_log_window()["ok"] is True
+    assert api.open_log_window()["ok"] is True
+    assert len(created) == 1
+    assert len(shown) == 2

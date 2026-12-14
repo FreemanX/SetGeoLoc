@@ -61,16 +61,16 @@ def list_devices(runner=_run):
             payload = json.loads(out_path.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError) as exc:
             raise DeviceCtlError(f"could not read devicectl output: {exc}") from exc
-    raw_devices = payload.get("result", {}).get("devices", [])
+    raw_devices = (payload.get("result") or {}).get("devices") or []
     return [_device_entry(raw) for raw in raw_devices]
 
 
 def _device_entry(raw):
-    props = raw.get("properties", {})
-    state = props.get("state", {})
-    hardware = props.get("hardware", {})
-    software = props.get("software", {})
-    connection = props.get("connection", {})
+    props = raw.get("properties") or {}
+    state = props.get("state") or {}
+    hardware = props.get("hardware") or {}
+    software = props.get("software") or {}
+    connection = props.get("connection") or {}
     # devicectl marks simulators either way depending on version.
     simulator = (
         hardware.get("reality") == "simulated"
@@ -78,13 +78,13 @@ def _device_entry(raw):
     )
     return {
         "udid": hardware.get("udid") or raw.get("identifier", ""),
-        "name": state.get("name", ""),
-        "model": hardware.get("marketingName", ""),
-        "product_type": hardware.get("productType", ""),
-        "platform": hardware.get("platform", ""),
-        "os_version": software.get("osVersionNumber", {}).get("stringValue", ""),
-        "connection_state": connection.get("state", ""),
-        "boot_state": state.get("bootState", ""),
+        "name": state.get("name") or "",
+        "model": hardware.get("marketingName") or "",
+        "product_type": hardware.get("productType") or "",
+        "platform": hardware.get("platform") or "",
+        "os_version": (software.get("osVersionNumber") or {}).get("stringValue") or "",
+        "connection_state": connection.get("state") or "",
+        "boot_state": state.get("bootState") or "",
         "simulator": simulator,
     }
 

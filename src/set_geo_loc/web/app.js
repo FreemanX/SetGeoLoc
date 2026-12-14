@@ -357,9 +357,11 @@ function editActions(fields, location) {
 }
 
 function saveEdit(fields, location) {
-  const latitude = Number(fields.latitude.value);
-  const longitude = Number(fields.longitude.value);
-  if (!isFinite(latitude) || !isFinite(longitude)) {
+  const latText = fields.latitude.value.trim();
+  const lonText = fields.longitude.value.trim();
+  const latitude = Number(latText);
+  const longitude = Number(lonText);
+  if (!latText || !lonText || !isFinite(latitude) || !isFinite(longitude)) {
     setStatus('Latitude and longitude must be numbers.', 'error');
     return;
   }
@@ -430,6 +432,24 @@ function openRowMenu(anchor, location) {
 
   document.body.appendChild(menu);
   rowMenu = menu;
+  const vw = window.innerWidth || 0;
+  const vh = window.innerHeight || 0;
+  if (vw > 0 || vh > 0) {
+    const menuRect = menu.getBoundingClientRect();
+    if (vw > 0) {
+      const left = Math.max(8, Math.min(rect.right - 120, vw - menuRect.width - 8));
+      menu.style.left = left + 'px';
+    }
+    if (vh > 0) {
+      let top = rect.bottom + 4;
+      if (top + menuRect.height > vh - 8 && rect.top - 4 - menuRect.height >= 8) {
+        top = rect.top - 4 - menuRect.height;
+      } else {
+        top = Math.max(8, Math.min(top, vh - menuRect.height - 8));
+      }
+      menu.style.top = top + 'px';
+    }
+  }
 }
 
 function fmtCoord(value) {
@@ -484,6 +504,7 @@ function reloadLocations() {
 
     updateActionState();
     tickClocks();
+    syncStoreToken();
   });
 }
 
@@ -537,6 +558,10 @@ function renderSearchResults(results) {
   const list = byId('search-results');
   list.textContent = '';
   state.searchResults = results.slice(0, 5);
+  if (!state.searchResults.length) {
+    list.classList.add('hidden');
+    return;
+  }
   state.searchResults.forEach(function (result, index) {
     const option = document.createElement('option');
     option.value = String(index);
@@ -544,9 +569,7 @@ function renderSearchResults(results) {
     list.appendChild(option);
   });
   list.classList.remove('hidden');
-  if (state.searchResults.length > 0) {
-    pinSearchResult(state.searchResults[0], 14);
-  }
+  pinSearchResult(state.searchResults[0], 14);
 }
 
 function onSearchResultPick() {
@@ -628,6 +651,7 @@ function goTo() {
       'set_coordinates', device.udid,
       String(target.latitude), String(target.longitude)
     ).then(function (result) {
+      syncStoppedCityRun();
       if (!result.ok) {
         setStatus(result.error, 'error');
         return;
@@ -710,6 +734,7 @@ function applyLocation(location) {
   runBusy(function () {
     setStatus('Applying "' + location.name + '" to ' + device.name + '...', 'info');
     return call('set_location', device.udid, location.id).then(function (result) {
+      syncStoppedCityRun();
       if (!result.ok) {
         setStatus(result.error, 'error');
         return;
@@ -736,6 +761,7 @@ function clearSimulatedLocation() {
   runBusy(function () {
     setStatus('Clearing simulated location on ' + device.name + '...', 'info');
     return call('clear_location', device.udid).then(function (result) {
+      syncStoppedCityRun();
       if (!result.ok) {
         setStatus(result.error, 'error');
         return;
@@ -1142,10 +1168,25 @@ function stopCityRun() {
   });
 }
 
-function pollCityRunStatus() {
+// Sync frontend state after Go or Clear stops an active run on the backend,
+// without pulling the device marker or trail back to the stopped run's point.
+function syncStoppedCityRun() {
+  cancelDeviceFollow();
   if (!state.cityRunRunning) return;
+  state.cityRunRunning = false;
+  setDevicePulse(false);
+  updateActionState();
+  call('city_run_status').then(function (statusResult) {
+    if (statusResult.ok && !state.cityRunRunning) {
+      updateCityRunLine(statusResult.data);
+    }
+  });
+}
+
+function pollCityRunStatus() {
+  if (!state.cityRunRunning || state.busy) return;
   call('city_run_status').then(function (result) {
-    if (!result.ok || !state.cityRunRunning) return;
+    if (!result.ok || !state.cityRunRunning || state.busy) return;
     updateCityRunLine(result.data);
     trackDeviceOnStatus(result.data);
     if (followDevice && result.data.current) {
@@ -1293,6 +1334,8 @@ function init() {
   });
   document.addEventListener('click', onAnyClick);
   document.addEventListener('click', onExternalLinkClick, true);
+  const scroller = document.querySelector('.table-scroll');
+  if (scroller) scroller.addEventListener('scroll', closeRowMenu);
   document.addEventListener('keydown', function (event) {
     if (event.key === 'Escape') {
       closeRowMenu();
@@ -1311,10 +1354,23 @@ function init() {
 
 let storeToken = null;
 
-function watchStoreChanges() {
-  if (state.busy) return;
+function syncStoreToken() {
+  if (!window.pywebview || !window.pywebview.api ||
+      typeof window.pywebview.api.store_change_token !== 'function') {
+    return;
+  }
   call('store_change_token').then(function (result) {
-    if (!result.ok) return;
+    if (result.ok) storeToken = result.data;
+  });
+}
+
+function watchStoreChanges() {
+  if (state.busy || state.editingId !== null || rowMenu !== null) return;
+  call('store_change_token').then(function (result) {
+    if (!result.ok || state.busy || state.editingId !== null ||
+        rowMenu !== null) {
+      return;
+    }
     if (storeToken !== null && result.data !== storeToken) {
       reloadLocations();
     }

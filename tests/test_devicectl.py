@@ -226,3 +226,32 @@ def test_none_runner_falls_back_to_the_default_runner(monkeypatch):
             "--device", "UDID",
         ]
     ]
+
+
+def test_list_devices_handles_null_subobjects():
+    raw = {
+        "identifier": "ID-1",
+        "properties": {
+            "state": None,
+            "hardware": {"udid": "UDID-1", "marketingName": None},
+            "software": {"osVersionNumber": None},
+            "connection": None,
+        },
+    }
+    runner = FakeRunner(payload=devices_payload(raw))
+
+    devices = devicectl.list_devices(runner=runner)
+
+    assert devices == [
+        {
+            "udid": "UDID-1",
+            "name": "",
+            "model": "",
+            "product_type": "",
+            "platform": "",
+            "os_version": "",
+            "connection_state": "",
+            "boot_state": "",
+            "simulator": False,
+        }
+    ]
