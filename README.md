@@ -29,9 +29,11 @@ locations.
   timezonefinder) and its current local time.
 - Interactive map above the table (Leaflet, bundled locally, no API keys):
   street and satellite tiles, a marker per saved location with the applied
-  one highlighted, and a click on the map pins that point for adding. A
-  locate button jumps to the device's set location and tracks it, and clicking a table row fits the view to that location and the device
-  point, so the set location never leaves the frame.
+  one highlighted, a click on the map pins that point for adding, and
+  Hide map collapses it. A locate button jumps to the device's set
+  location and tracks it, and clicking a table row fits the view to that
+  location and the device point, so the set location never leaves the
+  frame.
 - Click a column header (name, latitude, longitude, timezone) to sort the
   table; the sort survives reloads.
 - Row actions sit behind the `...` button on each row: Edit turns the
