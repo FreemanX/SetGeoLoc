@@ -261,26 +261,10 @@ button.remove.armed {
 
 /* --- place search ------------------------------------------------------ */
 
-/* One line per result; the full display name stays in the tooltip. */
+/* The dropdown that lists search results; hidden until a search runs. */
 
 .search-results {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
   margin: 0 0 8px;
-}
-
-.search-results:empty {
-  display: none;
-}
-
-.search-result {
-  display: block;
-  width: 100%;
-  text-align: left;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
 
 /* --- map panel --------------------------------------------------------- */

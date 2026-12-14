@@ -336,6 +336,8 @@ def test_place_names_go_to_the_backend_search():
 def test_pin_prefills_the_name_only_for_named_results():
     statements = (
         js_page("'name': el({value: 'previous name'})")
+        + "renderSearchResults([{name: 'Tokyo Tower, Tokyo, Japan',\n"
+        + "  latitude: 35.66, longitude: 139.74}]);\n"
         + "pinSearchResult({name: 'Tokyo Tower, Tokyo, Japan',\n"
         + "  latitude: 35.66, longitude: 139.74}, 14);\n"
         + "const afterNamedPin = byId('name').value;\n"
@@ -353,9 +355,9 @@ def test_pin_prefills_the_name_only_for_named_results():
 def test_successful_add_clears_search_and_hides_the_row_but_keeps_the_name():
     statements = (
         js_page("'search-input': el({value: 'Tokyo Tower'}), "
-                "'search-results': el({textContent: 'Tokyo Tower, Tokyo, "
-                "Japan'}), "
+                "'search-results': searchSelectStub(), "
                 "'name': el({value: 'Tokyo Tower'})")
+        + SEARCH_SELECT_STUB
         + "const formClasses = [];\n"
         + "elements['add-form'] = el({classList: {\n"
         + "  add: function (cls) { formClasses.push('+' + cls); },\n"
@@ -376,14 +378,14 @@ def test_successful_add_clears_search_and_hides_the_row_but_keeps_the_name():
         + "setTimeout(function () {\n"
         + "  console.log(JSON.stringify({\n"
         + "    searchInput: byId('search-input').value,\n"
-        + "    searchResults: byId('search-results').textContent,\n"
+        + "    searchResults: byId('search-results').children.length,\n"
         + "    nameValue: byId('name').value,\n"
         + "    formClasses: formClasses}));\n"
         + "}, 0);"
     )
     result = run_app_js(statements)
     assert result["searchInput"] == ""  # the search input clears after an add
-    assert result["searchResults"] == ""  # so do the listed results
+    assert result["searchResults"] == 0  # so do the dropdown options
     assert result["nameValue"] == "Tokyo Tower"  # the name field survives
     # The add row is revealed by the pin and hidden again by the add.
     assert result["formClasses"] == ["-hidden", "+hidden"]
@@ -614,6 +616,36 @@ def test_poll_follows_the_dot_until_a_drag_or_the_stop():
     assert result["followAfterStop"] is False
 
 
+# A <select> stub for the search-results dropdown: children are real
+# objects, and clearing textContent removes them like the DOM does.
+
+SEARCH_SELECT_STUB = (
+    "function searchSelectStub() {\n"
+    "  var classes = [];\n"
+    "  var sel = {\n"
+    "    children: [], value: '', className: 'search-results',\n"
+    "    classList: {\n"
+    "      add: function (c) { if (classes.indexOf(c) < 0) classes.push(c); },\n"
+    "      remove: function (c) {\n"
+    "        var i = classes.indexOf(c);\n"
+    "        if (i >= 0) classes.splice(i, 1);\n"
+    "      },\n"
+    "      contains: function (c) { return classes.indexOf(c) >= 0; },\n"
+    "      toggle: function () {}\n"
+    "    },\n"
+    "    addEventListener: function () {},\n"
+    "    appendChild: function (n) { sel.children.push(n); },\n"
+    "    setAttribute: function () {}\n"
+    "  };\n"
+    "  Object.defineProperty(sel, 'textContent', {\n"
+    "    get: function () { return ''; },\n"
+    "    set: function () { sel.children = []; }\n"
+    "  });\n"
+    "  sel.classes = classes;\n"
+    "  return sel;\n"
+    "}\n"
+)
+
 # The Go to button: sends the panel's current point - the pinned point or
 # typed coordinates - to the device without saving a location.
 
@@ -675,3 +707,59 @@ def test_go_to_without_a_point_asks_for_one():
     result = run_app_js(statements)
     assert result["sent"] == []
     assert "Click the map" in result["status"]
+# The search results dropdown replaces the old stacked result rows.
+
+def test_search_results_render_as_dropdown_options_and_picking_pins():
+    statements = (
+        js_page("'search-results': searchSelectStub()")
+        + SEARCH_SELECT_STUB
+        + "renderSearchResults([\n"
+        + "  {name: 'A', latitude: 1, longitude: 2},\n"
+        + "  {name: 'B', latitude: 3, longitude: 4},\n"
+        + "  {name: 'C', latitude: 5, longitude: 6},\n"
+        + "  {name: 'D', latitude: 7, longitude: 8},\n"
+        + "  {name: 'E', latitude: 9, longitude: 10},\n"
+        + "  {name: 'F', latitude: 11, longitude: 12}]);\n"
+        + "const sel = byId('search-results');\n"
+        + "const labels = sel.children.map(function (o) {\n"
+        + "  return o.textContent;});\n"
+        + "const hiddenAfterRender = sel.classes.indexOf('hidden');\n"
+        + "sel.value = '2';\n"
+        + "onSearchResultPick();\n"
+        + "console.log(JSON.stringify({\n"
+        + "  labels: labels, hiddenAfterRender: hiddenAfterRender,\n"
+        + "  pinName: state.searchPin && state.searchPin.name}));"
+    )
+    result = run_app_js(statements)
+    assert result["labels"] == ["Select a result...", "A", "B", "C", "D", "E"]
+    assert result["hiddenAfterRender"] == -1
+    assert result["pinName"] == "C"
+
+
+def test_clearing_search_results_empties_and_hides_the_dropdown():
+    statements = (
+        js_page("'search-results': searchSelectStub()")
+        + SEARCH_SELECT_STUB
+        + "renderSearchResults([{name: 'A', latitude: 1, longitude: 2}]);\n"
+        + "clearSearchResults();\n"
+        + "const sel = byId('search-results');\n"
+        + "console.log(JSON.stringify({\n"
+        + "  children: sel.children.length,\n"
+        + "  hidden: sel.classes.indexOf('hidden') >= 0}));"
+    )
+    result = run_app_js(statements)
+    assert result == {"children": 0, "hidden": True}
+
+
+def test_picking_the_placeholder_option_pins_nothing():
+    statements = (
+        js_page("'search-results': searchSelectStub()")
+        + SEARCH_SELECT_STUB
+        + "renderSearchResults([{name: 'A', latitude: 1, longitude: 2}]);\n"
+        + "const sel = byId('search-results');\n"
+        + "sel.value = '';\n"
+        + "onSearchResultPick();\n"
+        + "console.log(JSON.stringify({pin: state.searchPin}));"
+    )
+    result = run_app_js(statements)
+    assert result["pin"] is None

@@ -15,6 +15,8 @@ const state = {
   // The pinned search result or map click waiting to be added:
   // {name (or null), latitude, longitude}.
   searchPin: null,
+  // The search results currently offered in the dropdown, capped at 5.
+  searchResults: [],
   // The position the app last set on the device ({latitude,
   // longitude} or null); drives the iPhone device marker.
   devicePosition: null,
@@ -390,30 +392,38 @@ function onSearchSubmit(event) {
   });
 }
 
+// Results are offered as a dropdown: one control line instead of up to
+// five stacked buttons. Picking an entry pins it on the map, the same
+// way the old list rows did.
 function renderSearchResults(results) {
   const list = byId('search-results');
   list.textContent = '';
-  results.slice(0, 5).forEach(function (result) {
-    list.appendChild(searchResultRow(result));
+  state.searchResults = results.slice(0, 5);
+  const placeholder = document.createElement('option');
+  placeholder.value = '';
+  placeholder.textContent = 'Select a result...';
+  list.appendChild(placeholder);
+  state.searchResults.forEach(function (result, index) {
+    const option = document.createElement('option');
+    option.value = String(index);
+    option.textContent = result.name;
+    list.appendChild(option);
   });
+  list.classList.remove('hidden');
 }
 
-function searchResultRow(result) {
-  const row = document.createElement('button');
-  row.type = 'button';
-  row.className = 'search-result';
-  // Long display names are truncated with an ellipsis by CSS; the full
-  // name stays available in the tooltip and in the name field on click.
-  row.textContent = result.name;
-  row.title = result.name;
-  row.addEventListener('click', function () {
-    pinSearchResult(result, 14);
-  });
-  return row;
+function onSearchResultPick() {
+  const value = byId('search-results').value;
+  if (value === '') return;
+  const result = state.searchResults[Number(value)];
+  if (result) pinSearchResult(result, 14);
 }
 
 function clearSearchResults() {
-  byId('search-results').textContent = '';
+  const list = byId('search-results');
+  list.textContent = '';
+  state.searchResults = [];
+  list.classList.add('hidden');
 }
 
 // The search pin on the map: a dashed accent ring, visually distinct
@@ -1087,6 +1097,7 @@ function init() {
   byId('refresh-devices').addEventListener('click', refreshDevices);
   byId('device-select').addEventListener('change', onDeviceChange);
   byId('search-form').addEventListener('submit', onSearchSubmit);
+  byId('search-results').addEventListener('change', onSearchResultPick);
   byId('go-to-button').addEventListener('click', goTo);
   byId('add-form').addEventListener('submit', addLocation);
   byId('clear-location').addEventListener('click', clearSimulatedLocation);
