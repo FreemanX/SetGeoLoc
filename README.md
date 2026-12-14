@@ -19,13 +19,17 @@ locations.
   Locations persist in `locations.json` in the project directory (gitignored).
 - Apply a location to the selected device or clear the simulation; every
   operation reports success or the devicectl error text.
+- Operation feedback lands in a log panel beside the app icon: applied and
+  sent points include the coordinates they carry, and the panel keeps the
+  last few messages while you scroll up through the history.
 - Shows each location's timezone (derived offline from the coordinates via
   timezonefinder) and its current local time.
 - Interactive map above the table (Leaflet, bundled locally, no API keys):
   street and satellite tiles, a marker per saved location with the applied
   one highlighted, and a click on the map pins that point for adding. A
   locate button jumps to the location applied last (or resets the view),
-  and clicking a table row zooms the map to that location.
+  and clicking a table row fits the view to that location and the device
+  point, so the set location never leaves the frame.
 - Click a column header (name, latitude, longitude, timezone) to sort the
   table; the sort survives reloads.
 - The table refreshes itself within a couple of seconds when
@@ -36,6 +40,12 @@ locations.
   distance and time. It starts from the location the app last set:
   devicectl cannot report the device's active position, so set a
   location first.
+
+## Requirements
+
+- Xcode installed on the Mac: the app drives `xcrun devicectl` from it.
+- The iPhone must have Developer Mode on (Settings > Privacy & Security >
+  Developer Mode) and be trusted by the Mac.
 
 ## Run
 
@@ -51,8 +61,8 @@ The first run needs the environment set up:
 
 ## Notes
 
-- The "current" badge marks the location applied in this session; devicectl
-  cannot report the active simulation after a restart.
+- The highlighted table row marks the location applied in this session;
+  devicectl cannot report the active simulation after a restart.
 - Store writes are serialized within the app, but two separate processes
   writing `locations.json` can still clobber each other; edit the file only
   while the app is closed.
