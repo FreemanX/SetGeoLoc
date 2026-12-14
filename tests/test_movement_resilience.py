@@ -1,16 +1,16 @@
-"""City-run position pushes: retries and the locked-device hint."""
+"""Movement simulation position pushes: retries and the locked-device hint."""
 
 import random
 import time
 
-from set_geo_loc.cityrun import CityRun
+from set_geo_loc.movement import MovementSimulation
 from set_geo_loc.devicectl import DeviceCtlError
 
-from test_cityrun import FakeClock, wait_until_stopped
+from test_movement import FakeClock, wait_until_stopped
 
 
 def make_player(setter):
-    return CityRun(
+    return MovementSimulation(
         set_position=setter,
         rng=random.Random(0),
         sleep=lambda seconds: None,

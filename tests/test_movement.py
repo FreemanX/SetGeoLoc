@@ -1,4 +1,4 @@
-"""Tests for the city-run player: movement math, lifecycle, errors.
+"""Tests for the movement-simulation player: movement math, lifecycle, errors.
 
 All collaborators (set callable, random generator, sleep, clock) are
 injected, so every test is deterministic and runs instantly.
@@ -11,7 +11,7 @@ import time
 
 import pytest
 
-from set_geo_loc.cityrun import CityRun, PAUSE_POLL_SECONDS, STEP_SECONDS
+from set_geo_loc.movement import MovementSimulation, PAUSE_POLL_SECONDS, STEP_SECONDS
 
 
 class RecordingSetter:
@@ -45,7 +45,7 @@ def wait_until_stopped(player, timeout=5.0):
     deadline = time.monotonic() + timeout
     while player.status()["running"]:
         if time.monotonic() > deadline:
-            raise AssertionError("city run did not stop within the timeout")
+            raise AssertionError("movement simulation did not stop within the timeout")
         time.sleep(0.01)
 
 
@@ -122,7 +122,7 @@ PINNED_POSITIONS = [
 def test_positions_follow_the_movement_model_exactly():
     setter = RecordingSetter()
     stopper = StopAfter(30)
-    player = CityRun(
+    player = MovementSimulation(
         set_position=setter,
         rng=random.Random(42),
         sleep=stopper,
@@ -141,7 +141,7 @@ def test_distance_and_elapsed_use_the_injected_clock():
     setter = RecordingSetter()
     clock = FakeClock()
     stopper = StopAfter(5, clock=clock)
-    player = CityRun(
+    player = MovementSimulation(
         set_position=setter,
         rng=random.Random(3),
         sleep=stopper,
@@ -167,7 +167,7 @@ def test_distance_and_elapsed_use_the_injected_clock():
 
 def test_stop_ends_the_thread_promptly():
     setter = RecordingSetter()
-    player = CityRun(
+    player = MovementSimulation(
         set_position=setter,
         rng=random.Random(1),
         sleep=lambda seconds: None,
@@ -189,7 +189,7 @@ def test_stop_ends_the_thread_promptly():
 
 def test_failing_set_stops_the_run_and_records_the_error():
     setter = RecordingSetter(fail_on_call=3)
-    player = CityRun(
+    player = MovementSimulation(
         set_position=setter,
         rng=random.Random(7),
         sleep=lambda seconds: None,
@@ -207,7 +207,7 @@ def test_failing_set_stops_the_run_and_records_the_error():
 
 def test_start_while_running_replaces_the_previous_run():
     setter = RecordingSetter()
-    player = CityRun(
+    player = MovementSimulation(
         set_position=setter,
         rng=random.Random(11),
         sleep=lambda seconds: None,
@@ -244,7 +244,7 @@ def test_stale_run_cannot_clobber_the_replacement_run():
     def gated_sleep(seconds):
         gate.wait()
 
-    player = CityRun(
+    player = MovementSimulation(
         set_position=setter,
         rng=random.Random(5),
         sleep=gated_sleep,
@@ -268,7 +268,7 @@ def test_stale_run_cannot_clobber_the_replacement_run():
 
 
 def test_idle_status_shape():
-    player = CityRun(set_position=RecordingSetter())
+    player = MovementSimulation(set_position=RecordingSetter())
 
     assert player.status() == {
         "running": False,
@@ -313,7 +313,7 @@ def test_road_leg_positions_distance_and_rollover():
 
     setter = RecordingSetter()
     stopper = StopAfter(5)
-    player = CityRun(
+    player = MovementSimulation(
         set_position=setter,
         rng=random.Random(1),
         sleep=stopper,
@@ -362,7 +362,7 @@ def test_failed_planning_falls_back_to_wandering_and_retries():
 
     setter = RecordingSetter()
     stopper = StopAfter(15)
-    player = CityRun(
+    player = MovementSimulation(
         set_position=setter,
         rng=random.Random(2),
         sleep=stopper,
@@ -390,7 +390,7 @@ def test_a_zero_length_route_is_rejected_like_a_failed_plan():
 
     setter = RecordingSetter()
     stopper = StopAfter(3)
-    player = CityRun(
+    player = MovementSimulation(
         set_position=setter,
         rng=random.Random(3),
         sleep=stopper,
@@ -419,7 +419,7 @@ def test_stop_during_retry_sleep_prevents_second_push():
     def sleep_and_stop(seconds):
         player_ref[0].request_stop()
 
-    player = CityRun(
+    player = MovementSimulation(
         set_position=setter,
         rng=random.Random(1),
         sleep=sleep_and_stop,
@@ -442,7 +442,7 @@ def test_stop_during_leg_planning_prevents_subsequent_push():
             player_ref[0].request_stop()
         return [(35.0, 139.0), (35.001, 139.0)]
 
-    player = CityRun(
+    player = MovementSimulation(
         set_position=lambda udid, lat, lon: calls.append((udid, lat, lon)),
         rng=random.Random(1),
         sleep=lambda seconds: None,
@@ -459,7 +459,7 @@ def test_stop_during_leg_planning_prevents_subsequent_push():
 
 
 def test_destination_point_wraps_antimeridian_and_clamps_poles():
-    from set_geo_loc.cityrun import destination_point, haversine_m
+    from set_geo_loc.movement import destination_point, haversine_m
 
     lat, lon = destination_point(0.0, 179.999, math.pi / 2, 1000.0)
     assert -90.0 <= lat <= 90.0
@@ -520,7 +520,7 @@ def test_destination_run_continues_to_new_destination_on_arrival():
 
     setter = RecordingSetter()
     stopper = StopAfter(50)
-    player = CityRun(
+    player = MovementSimulation(
         set_position=setter,
         rng=random.Random(1),
         sleep=stopper,
@@ -554,7 +554,7 @@ def test_destination_run_loops_back_and_forth():
 
     setter = RecordingSetter()
     stopper = StopAfter(80)
-    player = CityRun(
+    player = MovementSimulation(
         set_position=setter,
         rng=random.Random(1),
         sleep=stopper,
@@ -580,7 +580,7 @@ def test_destination_run_moves_in_a_straight_line_when_planning_fails():
 
     setter = RecordingSetter()
     stopper = StopAfter(60)
-    player = CityRun(
+    player = MovementSimulation(
         set_position=setter,
         rng=random.Random(5),
         sleep=stopper,
@@ -610,7 +610,7 @@ def test_pause_freezes_the_run_and_resume_continues():
     clock = FakeClock()
     setter = RecordingSetter()
     gate = GatedSleep()
-    player = CityRun(
+    player = MovementSimulation(
         set_position=setter,
         rng=random.Random(1),
         sleep=gate,
@@ -655,7 +655,7 @@ def test_pause_freezes_the_run_and_resume_continues():
 def test_set_speed_changes_the_step_size_live():
     setter = RecordingSetter()
     gate = GatedSleep()
-    player = CityRun(
+    player = MovementSimulation(
         set_position=setter,
         rng=random.Random(1),
         sleep=gate,
@@ -678,7 +678,7 @@ def test_set_speed_changes_the_step_size_live():
 
 
 def test_set_speed_rejects_out_of_range_values():
-    player = CityRun(set_position=RecordingSetter())
+    player = MovementSimulation(set_position=RecordingSetter())
 
     for bad in (0.0, 0.4, 40.1, -1.0):
         with pytest.raises(ValueError):
@@ -695,7 +695,7 @@ def test_planned_path_reports_the_route_ahead_of_the_device():
 
     setter = RecordingSetter()
     gate = GatedSleep()
-    player = CityRun(
+    player = MovementSimulation(
         set_position=setter,
         rng=random.Random(1),
         sleep=gate,
@@ -727,7 +727,7 @@ def test_planned_path_reports_the_route_ahead_of_the_device():
 
 def test_planned_path_is_empty_while_wandering():
     gate = GatedSleep()
-    player = CityRun(
+    player = MovementSimulation(
         set_position=RecordingSetter(),
         rng=random.Random(1),
         sleep=gate,
@@ -746,7 +746,7 @@ def test_planned_path_is_empty_while_wandering():
 def test_stop_while_paused_excludes_paused_time_and_clears_planned_path():
     clock = FakeClock()
     gate = GatedSleep()
-    player = CityRun(
+    player = MovementSimulation(
         set_position=RecordingSetter(),
         rng=random.Random(1),
         sleep=gate,
@@ -779,7 +779,7 @@ def test_set_destination_and_toggles_work_live_during_active_run():
         return [(latitude, longitude), (dest_lat, dest_lon)]
 
     gate = GatedSleep()
-    player = CityRun(
+    player = MovementSimulation(
         set_position=RecordingSetter(),
         rng=random.Random(1),
         sleep=gate,
@@ -819,7 +819,7 @@ def test_set_destination_and_toggles_work_live_during_active_run():
 # The planner seam is plan_leg(latitude, longitude, rng, speed_kmh);
 # legs are polylines of (lat, lon). At 36 km/h each step covers 30 m.
 
-from set_geo_loc.cityrun import (  # noqa: E402
+from set_geo_loc.movement import (  # noqa: E402
     SNAP_IN_MAX_M,
     STATIONARY_DRIFT_MAX_M,
     STATIONARY_DRIFT_STEP_M,
@@ -840,7 +840,7 @@ def test_long_leg_prefetches_the_next_plan_in_a_background_thread():
 
     setter = RecordingSetter()
     stopper = StopAfter(30)
-    player = CityRun(
+    player = MovementSimulation(
         set_position=setter,
         rng=random.Random(1),
         sleep=stopper,
@@ -877,7 +877,7 @@ def test_short_leg_is_planned_synchronously_without_prefetch():
 
     setter = RecordingSetter()
     stopper = StopAfter(6)
-    player = CityRun(
+    player = MovementSimulation(
         set_position=setter,
         rng=random.Random(1),
         sleep=stopper,
@@ -902,7 +902,7 @@ def test_snap_in_prepends_a_nearby_plan_start():
 
     setter = RecordingSetter()
     stopper = StopAfter(3)
-    player = CityRun(
+    player = MovementSimulation(
         set_position=setter,
         rng=random.Random(1),
         sleep=stopper,
@@ -927,7 +927,7 @@ def test_snap_in_skips_a_far_plan_start():
 
     setter = RecordingSetter()
     stopper = StopAfter(3)
-    player = CityRun(
+    player = MovementSimulation(
         set_position=setter,
         rng=random.Random(1),
         sleep=stopper,
@@ -952,7 +952,7 @@ def test_snap_in_skips_when_the_plan_starts_at_the_device():
 
     setter = RecordingSetter()
     stopper = StopAfter(3)
-    player = CityRun(
+    player = MovementSimulation(
         set_position=setter,
         rng=random.Random(1),
         sleep=stopper,
@@ -978,7 +978,7 @@ def test_natural_motion_varies_the_step_distances():
     def step_distances(natural):
         setter = RecordingSetter()
         stopper = StopAfter(10)
-        player = CityRun(
+        player = MovementSimulation(
             set_position=setter,
             rng=random.Random(42),
             sleep=stopper,
@@ -1023,7 +1023,7 @@ def test_natural_motion_pauses_after_a_sharp_turn():
 
         setter = RecordingSetter()
         stopper = StopAfter(20)
-        player = CityRun(
+        player = MovementSimulation(
             set_position=setter,
             rng=random.Random(42),
             sleep=stopper,
@@ -1052,7 +1052,7 @@ def test_stationary_drift_wanders_near_the_start_without_planning():
 
     setter = RecordingSetter()
     stopper = StopAfter(40)
-    player = CityRun(
+    player = MovementSimulation(
         set_position=setter,
         rng=random.Random(3),
         sleep=stopper,
@@ -1085,7 +1085,7 @@ def test_gpx_route_is_followed_and_stops_at_the_last_point():
 
     setter = RecordingSetter()
     stopper = StopAfter(12)
-    player = CityRun(
+    player = MovementSimulation(
         set_position=setter,
         rng=random.Random(1),
         sleep=stopper,
@@ -1114,7 +1114,7 @@ def test_gpx_route_loops_back_to_the_first_point():
     # instead of ending the run.
     setter = RecordingSetter()
     stopper = StopAfter(12)
-    player = CityRun(
+    player = MovementSimulation(
         set_position=setter,
         rng=random.Random(1),
         sleep=stopper,

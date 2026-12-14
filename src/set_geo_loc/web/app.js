@@ -11,7 +11,7 @@ const state = {
   busy: false,
   sortKey: null,
   sortAscending: true,
-  cityRunRunning: false,
+  movementRunning: false,
   // The pinned search result or map click waiting to be added:
   // {name (or null), latitude, longitude}.
   searchPin: null,
@@ -26,7 +26,7 @@ const state = {
   // longitude} or null); without one the simulation wanders freely.
   runDestination: null,
   // True while an active run is paused by the Pause button.
-  cityRunPaused: false,
+  movementPaused: false,
   // Points imported from a GPX file ([lat, lon] pairs, or null); when
   // set, the next run follows this route instead of planned roads.
   gpxPoints: null,
@@ -114,9 +114,9 @@ function updateActionState() {
     if (btn.dataset.viewOnly === 'true') return;
     const needsDevice = btn.dataset.needsDevice === 'true';
     let disabled = (needsDevice && !deviceChosen) || state.busy;
-    if (btn.id === 'city-run-stop-button' ||
-        btn.id === 'city-run-pause-button') {
-      disabled = disabled || !state.cityRunRunning;
+    if (btn.id === 'movement-stop-button' ||
+        btn.id === 'movement-pause-button') {
+      disabled = disabled || !state.movementRunning;
     }
     if (btn.id === 'go-to-button') {
       // Go to needs a real point in the panel: a pinned search result,
@@ -127,7 +127,7 @@ function updateActionState() {
     if (btn.id === 'save-position') {
       disabled = disabled || !state.devicePosition;
     }
-    if (btn.id === 'city-run-export-gpx') {
+    if (btn.id === 'movement-export-gpx') {
       // Export needs a trail: there is nothing to write before the
       // run moved. deviceTrailPoints is cleared and rebuilt by the
       // trail helpers, which refresh this state.
@@ -750,7 +750,7 @@ function goTo() {
       'set_coordinates', device.udid,
       String(target.latitude), String(target.longitude)
     ).then(function (result) {
-      syncStoppedCityRun();
+      syncStoppedMovementSimulation();
       if (!result.ok) {
         setStatus(result.error, 'error');
         return;
@@ -833,7 +833,7 @@ function applyLocation(location) {
   runBusy(function () {
     setStatus('Applying "' + location.name + '" to ' + device.name + '...', 'info');
     return call('set_location', device.udid, location.id).then(function (result) {
-      syncStoppedCityRun();
+      syncStoppedMovementSimulation();
       if (!result.ok) {
         setStatus(result.error, 'error');
         return;
@@ -875,7 +875,7 @@ function clearSimulatedLocation() {
   runBusy(function () {
     setStatus('Clearing simulated location on ' + device.name + '...', 'info');
     return call('clear_location', device.udid).then(function (result) {
-      syncStoppedCityRun();
+      syncStoppedMovementSimulation();
       if (!result.ok) {
         setStatus(result.error, 'error');
         return;
@@ -1319,16 +1319,16 @@ function onDestinationToggle() {
     latitude: state.searchPin.latitude,
     longitude: state.searchPin.longitude,
   };
-  byId('city-run-dest').textContent = 'Destination: ' +
+  byId('movement-dest').textContent = 'Destination: ' +
     fmtCoord(state.runDestination.latitude) + ', ' +
     fmtCoord(state.runDestination.longitude);
-  byId('city-run-dest-button').textContent = 'Clear destination';
+  byId('movement-dest-button').textContent = 'Clear destination';
   updateActionState();
-  if (state.cityRunRunning) {
+  if (state.movementRunning) {
     const dest = state.runDestination;
     runBusy(function () {
       return call(
-        'set_city_run_destination',
+        'set_movement_simulation_destination',
         String(dest.latitude),
         String(dest.longitude)
       ).then(function (result) {
@@ -1336,7 +1336,7 @@ function onDestinationToggle() {
           setStatus(result.error, 'error');
           return;
         }
-        updateCityRunLine(result.data);
+        updateMovementSimulationLine(result.data);
         updatePlannedRoute(result.data);
         setStatus('Destination updated for active run.', 'success');
       });
@@ -1346,23 +1346,23 @@ function onDestinationToggle() {
 
 function resetRunDestinationDisplay() {
   state.runDestination = null;
-  byId('city-run-dest').textContent = 'No destination: free roam.';
-  byId('city-run-dest-button').textContent =
+  byId('movement-dest').textContent = 'No destination: free roam.';
+  byId('movement-dest-button').textContent =
     'Use pinned point as destination';
   updateActionState();
 }
 
 function clearRunDestination() {
   resetRunDestinationDisplay();
-  if (state.cityRunRunning) {
+  if (state.movementRunning) {
     runBusy(function () {
-      return call('set_city_run_destination', null, null).then(
+      return call('set_movement_simulation_destination', null, null).then(
         function (result) {
           if (!result.ok) {
             setStatus(result.error, 'error');
             return;
           }
-          updateCityRunLine(result.data);
+          updateMovementSimulationLine(result.data);
           updatePlannedRoute(result.data);
           setStatus('Destination cleared; continuing free roam.', 'info');
         }
@@ -1371,29 +1371,29 @@ function clearRunDestination() {
   }
 }
 
-function startCityRun() {
+function startMovementSimulation() {
   const device = selectedDevice();
   if (!device) {
     setStatus('Select a device first.', 'error');
     return;
   }
-  const speed = Number(byId('city-run-speed').value);
+  const speed = Number(byId('movement-speed').value);
   if (!isFinite(speed) || speed < 0.5 || speed > 40) {
     setStatus('Speed must be between 0.5 and 40 km/h.', 'error');
     return;
   }
   const dest = state.runDestination;
-  const loop = Boolean(byId('city-run-loop') && byId('city-run-loop').checked);
+  const loop = Boolean(byId('movement-loop') && byId('movement-loop').checked);
   const natural = Boolean(
-    byId('city-run-natural') && byId('city-run-natural').checked
+    byId('movement-natural') && byId('movement-natural').checked
   );
   const drift = Boolean(
-    byId('city-run-drift') && byId('city-run-drift').checked
+    byId('movement-drift') && byId('movement-drift').checked
   );
   runBusy(function () {
     setStatus('Starting movement simulation on ' + device.name + '...', 'info');
     return call(
-      'start_city_run', device.udid, String(speed),
+      'start_movement_simulation', device.udid, String(speed),
       dest ? String(dest.latitude) : null,
       dest ? String(dest.longitude) : null,
       loop, natural, drift, state.gpxPoints
@@ -1404,16 +1404,16 @@ function startCityRun() {
         setStatus(result.error, 'error');
         return;
       }
-      state.cityRunRunning = Boolean(result.data.running);
-      state.cityRunPaused = false;
-      byId('city-run-pause-button').textContent = 'Pause';
-      if (state.cityRunRunning && result.data.current) {
+      state.movementRunning = Boolean(result.data.running);
+      state.movementPaused = false;
+      byId('movement-pause-button').textContent = 'Pause';
+      if (state.movementRunning && result.data.current) {
         beginDeviceTrail(result.data.current);
         setMapView([result.data.current.lat, result.data.current.lon],
           DEVICE_ZOOM);
         followDevice = true;
       }
-      updateCityRunLine(result.data);
+      updateMovementSimulationLine(result.data);
       updatePlannedRoute(result.data);
       updateActionState();
       if (result.data.error) {
@@ -1425,20 +1425,20 @@ function startCityRun() {
   });
 }
 
-function stopCityRun() {
+function stopMovementSimulation() {
   runBusy(function () {
     setStatus('Stopping movement simulation...', 'info');
-    return call('stop_city_run').then(function (result) {
+    return call('stop_movement_simulation').then(function (result) {
       if (!result.ok) {
         setStatus(result.error, 'error');
         return;
       }
-      state.cityRunRunning = false;
-      state.cityRunPaused = false;
-      byId('city-run-pause-button').textContent = 'Pause';
+      state.movementRunning = false;
+      state.movementPaused = false;
+      byId('movement-pause-button').textContent = 'Pause';
       followDevice = false;
       trackDeviceOnStatus(result.data);
-      updateCityRunLine(result.data);
+      updateMovementSimulationLine(result.data);
       clearPlannedRoute();
       setDevicePulse(false);
       updateActionState();
@@ -1450,21 +1450,21 @@ function stopCityRun() {
 // Pause and resume freeze the run in place: the backend keeps the
 // elapsed time and distance, the frontend only flips the label.
 
-function toggleCityRunPause() {
-  const method = state.cityRunPaused ? 'resume_city_run' : 'pause_city_run';
+function toggleMovementSimulationPause() {
+  const method = state.movementPaused ? 'resume_movement_simulation' : 'pause_movement_simulation';
   runBusy(function () {
     return call(method).then(function (result) {
       if (!result.ok) {
         setStatus(result.error, 'error');
         return;
       }
-      state.cityRunPaused = Boolean(result.data.paused);
-      byId('city-run-pause-button').textContent =
-        state.cityRunPaused ? 'Resume' : 'Pause';
-      updateCityRunLine(result.data);
+      state.movementPaused = Boolean(result.data.paused);
+      byId('movement-pause-button').textContent =
+        state.movementPaused ? 'Resume' : 'Pause';
+      updateMovementSimulationLine(result.data);
       updateActionState();
       setStatus(
-        state.cityRunPaused ? 'Movement simulation paused.'
+        state.movementPaused ? 'Movement simulation paused.'
           : 'Movement simulation resumed.',
         'success'
       );
@@ -1475,69 +1475,69 @@ function toggleCityRunPause() {
 // The speed field is live: the value is remembered for the next run and,
 // while a run is active, pushed to the backend right away.
 
-function onCityRunSpeedChange() {
-  const input = byId('city-run-speed');
-  savePrefs({ cityRunSpeed: input.value });
-  if (!state.cityRunRunning) return;
+function onMovementSimulationSpeedChange() {
+  const input = byId('movement-speed');
+  savePrefs({ movementSpeed: input.value });
+  if (!state.movementRunning) return;
   const speed = Number(input.value);
   if (!isFinite(speed) || speed < 0.5 || speed > 40) {
     setStatus('Speed must be between 0.5 and 40 km/h.', 'error');
     return;
   }
   runBusy(function () {
-    return call('set_city_run_speed', String(speed)).then(function (result) {
+    return call('set_movement_simulation_speed', String(speed)).then(function (result) {
       if (!result.ok) {
         setStatus(result.error, 'error');
         return;
       }
-      updateCityRunLine(result.data);
+      updateMovementSimulationLine(result.data);
       setStatus('Speed set to ' + speed + ' km/h.', 'success');
     });
   });
 }
 
-function onCityRunLoopChange() {
-  const checked = Boolean(byId('city-run-loop').checked);
-  savePrefs({ cityRunLoop: checked });
-  if (!state.cityRunRunning) return;
+function onMovementSimulationLoopChange() {
+  const checked = Boolean(byId('movement-loop').checked);
+  savePrefs({ movementLoop: checked });
+  if (!state.movementRunning) return;
   runBusy(function () {
-    return call('set_city_run_loop', checked).then(function (result) {
+    return call('set_movement_simulation_loop', checked).then(function (result) {
       if (!result.ok) {
         setStatus(result.error, 'error');
         return;
       }
-      updateCityRunLine(result.data);
+      updateMovementSimulationLine(result.data);
       updatePlannedRoute(result.data);
     });
   });
 }
 
-function onCityRunNaturalChange() {
-  const checked = Boolean(byId('city-run-natural').checked);
-  savePrefs({ cityRunNatural: checked });
-  if (!state.cityRunRunning) return;
+function onMovementSimulationNaturalChange() {
+  const checked = Boolean(byId('movement-natural').checked);
+  savePrefs({ movementNatural: checked });
+  if (!state.movementRunning) return;
   runBusy(function () {
-    return call('set_city_run_natural_motion', checked).then(function (result) {
+    return call('set_movement_simulation_natural_motion', checked).then(function (result) {
       if (!result.ok) {
         setStatus(result.error, 'error');
         return;
       }
-      updateCityRunLine(result.data);
+      updateMovementSimulationLine(result.data);
     });
   });
 }
 
-function onCityRunDriftChange() {
-  const checked = Boolean(byId('city-run-drift').checked);
-  savePrefs({ cityRunDrift: checked });
-  if (!state.cityRunRunning) return;
+function onMovementSimulationDriftChange() {
+  const checked = Boolean(byId('movement-drift').checked);
+  savePrefs({ movementDrift: checked });
+  if (!state.movementRunning) return;
   runBusy(function () {
-    return call('set_city_run_stationary_drift', checked).then(function (result) {
+    return call('set_movement_simulation_stationary_drift', checked).then(function (result) {
       if (!result.ok) {
         setStatus(result.error, 'error');
         return;
       }
-      updateCityRunLine(result.data);
+      updateMovementSimulationLine(result.data);
       updatePlannedRoute(result.data);
     });
   });
@@ -1547,7 +1547,7 @@ function onCityRunDriftChange() {
 // keeps the previous server. The value persists across sessions.
 
 function onRoutingUrlChange() {
-  const input = byId('city-run-routing-url');
+  const input = byId('movement-routing-url');
   const url = input.value.trim();
   savePrefs({ routingUrl: url });
   if (!url) return;
@@ -1563,7 +1563,7 @@ function onRoutingUrlChange() {
 }
 
 function showGpxStatus(message) {
-  const el = byId('city-run-gpx-status');
+  const el = byId('movement-gpx-status');
   if (!el) return;
   el.textContent = message;
   el.classList.remove('hidden');
@@ -1628,27 +1628,27 @@ function onExportGpxClick() {
 
 // Sync frontend state after Go or Clear stops an active run on the backend,
 // without pulling the device marker or trail back to the stopped run's point.
-function syncStoppedCityRun() {
+function syncStoppedMovementSimulation() {
   cancelDeviceFollow();
-  if (!state.cityRunRunning) return;
-  state.cityRunRunning = false;
-  state.cityRunPaused = false;
-  byId('city-run-pause-button').textContent = 'Pause';
+  if (!state.movementRunning) return;
+  state.movementRunning = false;
+  state.movementPaused = false;
+  byId('movement-pause-button').textContent = 'Pause';
   clearPlannedRoute();
   setDevicePulse(false);
   updateActionState();
-  call('city_run_status').then(function (statusResult) {
-    if (statusResult.ok && !state.cityRunRunning) {
-      updateCityRunLine(statusResult.data);
+  call('movement_simulation_status').then(function (statusResult) {
+    if (statusResult.ok && !state.movementRunning) {
+      updateMovementSimulationLine(statusResult.data);
     }
   });
 }
 
-function pollCityRunStatus() {
-  if (!state.cityRunRunning || state.busy) return;
-  call('city_run_status').then(function (result) {
-    if (!result.ok || !state.cityRunRunning || state.busy) return;
-    updateCityRunLine(result.data);
+function pollMovementSimulationStatus() {
+  if (!state.movementRunning || state.busy) return;
+  call('movement_simulation_status').then(function (result) {
+    if (!result.ok || !state.movementRunning || state.busy) return;
+    updateMovementSimulationLine(result.data);
     trackDeviceOnStatus(result.data);
     updatePlannedRoute(result.data);
     if (result.data.running && result.data.destination === null &&
@@ -1659,9 +1659,9 @@ function pollCityRunStatus() {
       map.panTo([result.data.current.lat, result.data.current.lon]);
     }
     if (!result.data.running) {
-      state.cityRunRunning = false;
-      state.cityRunPaused = false;
-      byId('city-run-pause-button').textContent = 'Pause';
+      state.movementRunning = false;
+      state.movementPaused = false;
+      byId('movement-pause-button').textContent = 'Pause';
       clearPlannedRoute();
       followDevice = false;
       setDevicePulse(false);
@@ -1675,8 +1675,8 @@ function pollCityRunStatus() {
   });
 }
 
-function updateCityRunLine(data) {
-  const el = byId('city-run-status');
+function updateMovementSimulationLine(data) {
+  const el = byId('movement-status');
   if (!data || !data.current) {
     el.classList.add('hidden');
     return;
@@ -1815,17 +1815,17 @@ function applyPrefs() {
     state.sortKey = prefs.sortKey;
     state.sortAscending = prefs.sortAscending !== false;
   }
-  const speed = Number(prefs.cityRunSpeed);
+  const speed = Number(prefs.movementSpeed);
   if (isFinite(speed) && speed >= 0.5 && speed <= 40) {
-    byId('city-run-speed').value = String(speed);
+    byId('movement-speed').value = String(speed);
   }
-  const loopEl = byId('city-run-loop');
-  if (loopEl) loopEl.checked = prefs.cityRunLoop === true;
-  const natural = byId('city-run-natural');
-  if (natural) natural.checked = prefs.cityRunNatural === true;
-  const drift = byId('city-run-drift');
-  if (drift) drift.checked = prefs.cityRunDrift === true;
-  const routingUrl = byId('city-run-routing-url');
+  const loopEl = byId('movement-loop');
+  if (loopEl) loopEl.checked = prefs.movementLoop === true;
+  const natural = byId('movement-natural');
+  if (natural) natural.checked = prefs.movementNatural === true;
+  const drift = byId('movement-drift');
+  if (drift) drift.checked = prefs.movementDrift === true;
+  const routingUrl = byId('movement-routing-url');
   if (routingUrl && typeof prefs.routingUrl === 'string') {
     routingUrl.value = prefs.routingUrl;
   }
@@ -1856,18 +1856,18 @@ function init() {
   byId('save-position').addEventListener('click', saveDevicePosition);
   byId('location-filter').addEventListener('input', renderLocations);
   byId('search-input').addEventListener('input', updateActionState);
-  byId('city-run-dest-button').addEventListener('click', onDestinationToggle);
-  byId('city-run-start-button').addEventListener('click', startCityRun);
-  byId('city-run-pause-button').addEventListener('click', toggleCityRunPause);
-  byId('city-run-speed').addEventListener('change', onCityRunSpeedChange);
-  byId('city-run-stop-button').addEventListener('click', stopCityRun);
-  byId('city-run-loop').addEventListener('change', onCityRunLoopChange);
-  byId('city-run-natural').addEventListener('change', onCityRunNaturalChange);
-  byId('city-run-drift').addEventListener('change', onCityRunDriftChange);
-  byId('city-run-routing-url').addEventListener('change', onRoutingUrlChange);
-  byId('city-run-import-gpx').addEventListener('click', onImportGpxClick);
+  byId('movement-dest-button').addEventListener('click', onDestinationToggle);
+  byId('movement-start-button').addEventListener('click', startMovementSimulation);
+  byId('movement-pause-button').addEventListener('click', toggleMovementSimulationPause);
+  byId('movement-speed').addEventListener('change', onMovementSimulationSpeedChange);
+  byId('movement-stop-button').addEventListener('click', stopMovementSimulation);
+  byId('movement-loop').addEventListener('change', onMovementSimulationLoopChange);
+  byId('movement-natural').addEventListener('change', onMovementSimulationNaturalChange);
+  byId('movement-drift').addEventListener('change', onMovementSimulationDriftChange);
+  byId('movement-routing-url').addEventListener('change', onRoutingUrlChange);
+  byId('movement-import-gpx').addEventListener('click', onImportGpxClick);
   byId('gpx-file-input').addEventListener('change', onGpxFileChosen);
-  byId('city-run-export-gpx').addEventListener('click', onExportGpxClick);
+  byId('movement-export-gpx').addEventListener('click', onExportGpxClick);
   document.querySelectorAll('.sort-header').forEach(function (btn) {
     btn.dataset.label = btn.textContent;
     btn.addEventListener('click', function () {
@@ -1886,7 +1886,7 @@ function init() {
   });
   updateActionState();
   setInterval(tickClocks, 1000);
-  setInterval(pollCityRunStatus, 1000);
+  setInterval(pollMovementSimulationStatus, 1000);
   setInterval(watchStoreChanges, 2000);
   refreshDevices().then(reloadLocations).then(refreshDevicePosition);
 }

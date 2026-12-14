@@ -1,4 +1,4 @@
-"""City-run player: moves a simulated GPS position as if a person were
+"""Movement simulation player: moves a simulated GPS position as if a person were
 running through a city.
 
 Movement model: the run is a sequence of legs. With a route planner
@@ -16,7 +16,7 @@ Position math uses the short-distance approximation on a sphere with
 R = EARTH_RADIUS_M: dLat = d * cos(bearing) / R and
 dLon = d * sin(bearing) / (R * cos(lat)), all in radians. The
 approximation degrades near the poles (cos(lat) approaches 0) and over
-transcontinental distances; a city run stays far inside both limits.
+transcontinental distances; a movement simulation stays far inside both limits.
 
 The devicectl set callable, the route planner, the random generator,
 the sleep function and the clock are injectable, so tests run
@@ -68,7 +68,7 @@ PAUSE_POLL_SECONDS = 0.1
 # devicectl set that is still in flight when the request is made.
 JOIN_TIMEOUT_SECONDS = STEP_SECONDS + 5.0
 
-# Sane running speeds; validated at the API edge (api.start_city_run).
+# Sane running speeds; validated at the API edge (api.start_movement_simulation).
 SPEED_MIN_KMH = 0.5
 SPEED_MAX_KMH = 40.0
 
@@ -174,8 +174,8 @@ class RoadPath:
         )
 
 
-class CityRun:
-    """Plays one city run at a time; start() replaces any active run."""
+class MovementSimulation:
+    """Plays one movement simulation at a time; start() replaces any active run."""
 
     def __init__(self, set_position, rng=None, sleep=time.sleep, clock=time.monotonic,
                  join_timeout=JOIN_TIMEOUT_SECONDS, plan_leg=None, plan_dest=None):
@@ -481,12 +481,12 @@ class CityRun:
         return ahead
 
     def _run(self, stop_flag, udid, latitude, longitude):
-        _LOGGER.info("city run started")
+        _LOGGER.info("movement simulation started")
         try:
             self._run_steps(stop_flag, udid, latitude, longitude)
         except Exception as exc:
             # A bug in the step math must not leave the run marked active.
-            self._finish(stop_flag, f"city run stopped unexpectedly: {exc}")
+            self._finish(stop_flag, f"movement simulation stopped unexpectedly: {exc}")
 
     def _run_steps(self, stop_flag, udid, latitude, longitude):
         try:
@@ -900,8 +900,8 @@ class CityRun:
             if error is not None:
                 if any(marker in error for marker in CONNECTION_ERROR_MARKERS):
                     error = error + CONNECTION_HINT
-                _LOGGER.error("city run stopped: %s", error)
+                _LOGGER.error("movement simulation stopped: %s", error)
             else:
-                _LOGGER.info("city run stopped")
+                _LOGGER.info("movement simulation stopped")
             self._error = error
             self._ended_at = now

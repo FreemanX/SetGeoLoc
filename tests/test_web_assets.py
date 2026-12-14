@@ -194,14 +194,14 @@ def test_focus_location_keeps_the_device_point_in_frame():
 def test_movement_simulation_panel_has_no_start_picker():
     html = (WEB_DIR / "index.html").read_text(encoding="utf-8")
     assert "Movement simulation" in html
-    assert 'id="city-run-start"' not in html
+    assert 'id="movement-start"' not in html
 
 
 def test_app_js_starts_the_run_from_the_backend_position():
     js = (WEB_DIR / "app.js").read_text(encoding="utf-8")
-    assert "function renderCityRunStart" not in js
-    assert "byId('city-run-start')" not in js
-    assert "'start_city_run', device.udid, String(speed)" in js
+    assert "function renderMovementSimulationStart" not in js
+    assert "byId('movement-start')" not in js
+    assert "'start_movement_simulation', device.udid, String(speed)" in js
 
 
 # Bug guard: the search button is a submit button inside #search-form; if
@@ -416,13 +416,13 @@ def test_render_devices_picks_the_first_device_until_chosen():
     assert result["kept"] == ["u2", "u2"]
 
 
-def test_city_run_line_hides_the_error_text():
+def test_movement_simulation_line_hides_the_error_text():
     statements = (
-        js_page("'city-run-status': el()")
-        + "updateCityRunLine({running: false, current: {lat: 35.0, lon: 139.0},\n"
+        js_page("'movement-status': el()")
+        + "updateMovementSimulationLine({running: false, current: {lat: 35.0, lon: 139.0},\n"
         + "  distance_m: 20, elapsed_s: 30, following_roads: false,\n"
         + "  error: 'boom'});\n"
-        + "console.log(JSON.stringify({line: byId('city-run-status').textContent}));"
+        + "console.log(JSON.stringify({line: byId('movement-status').textContent}));"
     )
     result = run_app_js(statements)
     assert result["line"] == "Stopped at 0.02 km, 00:30"
@@ -703,7 +703,7 @@ def test_external_link_clicks_open_in_the_system_browser():
 
 def test_poll_moves_the_device_marker_and_extends_the_trail():
     statements = (
-        js_page("'city-run-status': el()")
+        js_page("'movement-status': el()")
         + "const markers = [];\n"
         + "L.marker = function (latlng) {\n"
         + "  const marker = {latlng: latlng, moves: [],\n"
@@ -723,8 +723,8 @@ def test_poll_moves_the_device_marker_and_extends_the_trail():
         + "  trails.push(trail);\n"
         + "  return trail;\n"
         + "};\n"
-        + "state.cityRunRunning = true;\n"
-        + "window.pywebview = {api: {city_run_status: function () {\n"
+        + "state.movementRunning = true;\n"
+        + "window.pywebview = {api: {movement_simulation_status: function () {\n"
         + "  return Promise.resolve({ok: true, data: {\n"
         + "    running: true,\n"
         + "    start: {lat: 35.0, lon: 139.0},\n"
@@ -732,8 +732,8 @@ def test_poll_moves_the_device_marker_and_extends_the_trail():
         + "    distance_m: 132, elapsed_s: 12, speed_kmh: 10,\n"
         + "    following_roads: true, error: null}});\n"
         + "}}};\n"
-        + "pollCityRunStatus();\n"
-        + "pollCityRunStatus();\n"
+        + "pollMovementSimulationStatus();\n"
+        + "pollMovementSimulationStatus();\n"
         + "setTimeout(function () {\n"
         + "  console.log(JSON.stringify({\n"
         + "    devicePosition: state.devicePosition,\n"
@@ -743,7 +743,7 @@ def test_poll_moves_the_device_marker_and_extends_the_trail():
         + "    trailCount: trails.length,\n"
         + "    trailStart: trails.length ? trails[0].points : [],\n"
         + "    trailUpdates: trails.length ? trails[0].updates : [],\n"
-        + "    statusLine: byId('city-run-status').textContent}));\n"
+        + "    statusLine: byId('movement-status').textContent}));\n"
         + "}, 0);"
     )
     result = run_app_js(statements)
@@ -811,20 +811,20 @@ def test_locate_button_zooms_to_street_level():
 
 def test_run_start_centers_the_device_and_enables_follow():
     statements = (
-        js_page("'city-run-status': el(),\n  'city-run-speed': el({value: '10'})")
+        js_page("'movement-status': el(),\n  'movement-speed': el({value: '10'})")
         + DEVICE_MARKER_STUBS
         + "const views = [];\n"
         + "map.setView = function (latlng, zoom) { views.push([latlng, zoom]); };\n"
         + "state.devices = [{name: 'test device', udid: 'u'}];\n"
         + "state.selectedUdid = 'u';\n"
-        + "window.pywebview = {api: {start_city_run: function () {\n"
+        + "window.pywebview = {api: {start_movement_simulation: function () {\n"
         + "  return Promise.resolve({ok: true, data: {running: true,\n"
         + "    start: {lat: 35.0, lon: 139.0},\n"
         + "    current: {lat: 35.0, lon: 139.0}, distance_m: 0,\n"
         + "    elapsed_s: 0, speed_kmh: 10, following_roads: true,\n"
         + "    error: null}});\n"
         + "}}};\n"
-        + "startCityRun();\n"
+        + "startMovementSimulation();\n"
         + "setTimeout(function () {\n"
         + "  console.log(JSON.stringify({views: views, follow: followDevice}));\n"
         + "}, 0);"
@@ -839,30 +839,30 @@ def test_poll_follows_the_dot_until_a_drag_or_the_stop():
     # The drag handler must be wired to the map, not just defined.
     assert "map.on('dragstart', cancelDeviceFollow)" in js
     statements = (
-        js_page("'city-run-status': el()")
+        js_page("'movement-status': el()")
         + DEVICE_MARKER_STUBS
         + "const pans = [];\n"
         + "map.panTo = function (latlng) { pans.push(latlng); };\n"
-        + "state.cityRunRunning = true;\n"
+        + "state.movementRunning = true;\n"
         + "followDevice = true;\n"
         + "const status = {value: {running: true, current: {lat: 35.0, lon: 139.0}}};\n"
-        + "window.pywebview = {api: {city_run_status: function () {\n"
+        + "window.pywebview = {api: {movement_simulation_status: function () {\n"
         + "  return Promise.resolve({ok: true, data: Object.assign({\n"
         + "    start: {lat: 35.0, lon: 139.0}, distance_m: 1, elapsed_s: 1,\n"
         + "    speed_kmh: 10, following_roads: true, error: null},\n"
         + "    status.value)});\n"
         + "}}};\n"
-        + "pollCityRunStatus();\n"
+        + "pollMovementSimulationStatus();\n"
         + "setTimeout(function () {\n"
         + "  const whileRunning = pans.slice();\n"
         + "  cancelDeviceFollow();\n"
         + "  status.value.current = {lat: 35.1, lon: 139.1};\n"
-        + "  pollCityRunStatus();\n"
+        + "  pollMovementSimulationStatus();\n"
         + "  setTimeout(function () {\n"
         + "    const afterDrag = pans.slice();\n"
         + "    followDevice = true;\n"
         + "    status.value.running = false;\n"
-        + "    pollCityRunStatus();\n"
+        + "    pollMovementSimulationStatus();\n"
         + "    setTimeout(function () {\n"
         + "      console.log(JSON.stringify({\n"
         + "        whileRunning: whileRunning, afterDrag: afterDrag,\n"
@@ -1121,11 +1121,11 @@ def test_first_result_is_pinned_as_soon_as_the_dropdown_fills():
 
 def test_clear_and_go_to_stop_active_run_so_poll_cannot_revert_marker():
     statements = (
-        js_page("'city-run-status': el()")
+        js_page("'movement-status': el()")
         + DEVICE_MARKER_STUBS
         + "state.devices = [{name: 'test device', udid: 'u'}];\n"
         + "state.selectedUdid = 'u';\n"
-        + "state.cityRunRunning = true;\n"
+        + "state.movementRunning = true;\n"
         + "followDevice = true;\n"
         + "state.devicePosition = {latitude: 35.0, longitude: 139.0};\n"
         + "window.pywebview = {api: {\n"
@@ -1141,7 +1141,7 @@ def test_clear_and_go_to_stop_active_run_so_poll_cannot_revert_marker():
         + "  device_position: function () {\n"
         + "    return Promise.resolve({ok: true, data: state.nextDevicePos});\n"
         + "  },\n"
-        + "  city_run_status: function () {\n"
+        + "  movement_simulation_status: function () {\n"
         + "    return Promise.resolve({ok: true, data: {\n"
         + "      running: false, start: {lat: 35.0, lon: 139.0},\n"
         + "      current: {lat: 35.0, lon: 139.0}, distance_m: 10,\n"
@@ -1150,26 +1150,26 @@ def test_clear_and_go_to_stop_active_run_so_poll_cannot_revert_marker():
         + "state.nextDevicePos = null;\n"
         + "clearSimulatedLocation();\n"
         + "setTimeout(function () {\n"
-        + "  pollCityRunStatus();\n"
+        + "  pollMovementSimulationStatus();\n"
         + "  setTimeout(function () {\n"
         + "    const afterClear = {\n"
-        + "      running: state.cityRunRunning,\n"
+        + "      running: state.movementRunning,\n"
         + "      follow: followDevice,\n"
         + "      pos: state.devicePosition,\n"
         + "      trailLen: deviceTrailPoints.length\n"
         + "    };\n"
-        + "    state.cityRunRunning = true;\n"
+        + "    state.movementRunning = true;\n"
         + "    followDevice = true;\n"
         + "    state.searchPin = {latitude: 48.85, longitude: 2.35};\n"
         + "    state.nextDevicePos = {latitude: 48.85, longitude: 2.35};\n"
         + "    goTo();\n"
         + "    setTimeout(function () {\n"
-        + "      pollCityRunStatus();\n"
+        + "      pollMovementSimulationStatus();\n"
         + "      setTimeout(function () {\n"
         + "        console.log(JSON.stringify({\n"
         + "          afterClear: afterClear,\n"
         + "          afterGoTo: {\n"
-        + "            running: state.cityRunRunning,\n"
+        + "            running: state.movementRunning,\n"
         + "            follow: followDevice,\n"
         + "            pos: state.devicePosition\n"
         + "          }\n"
@@ -1346,13 +1346,13 @@ def test_advanced_settings_is_collapsed_by_default_with_info_tooltips():
     assert '<details class="advanced-settings" open' not in html
     details = html.split('<details class="advanced-settings">')[1].split("</details>")[0]
     for control_id in (
-        'id="city-run-loop"',
-        'id="city-run-natural"',
-        'id="city-run-drift"',
-        'id="city-run-routing-url"',
-        'id="city-run-import-gpx"',
-        'id="city-run-export-gpx"',
-        'id="city-run-dest-button"',
+        'id="movement-loop"',
+        'id="movement-natural"',
+        'id="movement-drift"',
+        'id="movement-routing-url"',
+        'id="movement-import-gpx"',
+        'id="movement-export-gpx"',
+        'id="movement-dest-button"',
     ):
         assert control_id in details
     assert details.count('class="info-tip"') == 3
@@ -1362,37 +1362,37 @@ def test_advanced_settings_is_collapsed_by_default_with_info_tooltips():
 def test_live_toggles_and_destination_update_running_simulation():
     statements = (
         js_page(
-            "'city-run-dest': el(), 'city-run-dest-button': el(),\n"
-            "  'city-run-loop': el({checked: false}),\n"
-            "  'city-run-natural': el({checked: false}),\n"
-            "  'city-run-drift': el({checked: false}),\n"
-            "  'city-run-status': el()"
+            "'movement-dest': el(), 'movement-dest-button': el(),\n"
+            "  'movement-loop': el({checked: false}),\n"
+            "  'movement-natural': el({checked: false}),\n"
+            "  'movement-drift': el({checked: false}),\n"
+            "  'movement-status': el()"
         )
         + DEVICE_MARKER_STUBS
         + "const calls = [];\n"
-        + "state.cityRunRunning = true;\n"
+        + "state.movementRunning = true;\n"
         + "state.searchPin = {latitude: 35.1, longitude: 139.1};\n"
         + "window.pywebview = {api: {\n"
-        + "  set_city_run_destination: function (lat, lon) {\n"
+        + "  set_movement_simulation_destination: function (lat, lon) {\n"
         + "    calls.push(['dest', lat, lon]);\n"
         + "    return Promise.resolve({ok: true, data: {\n"
         + "      running: true, current: {lat: 35.0, lon: 139.0},\n"
         + "      distance_m: 0, elapsed_s: 0, following_roads: true,\n"
         + "      planned_path: lat ? [[35.0, 139.0], [35.1, 139.1]] : []}});\n"
         + "  },\n"
-        + "  set_city_run_loop: function (v) {\n"
+        + "  set_movement_simulation_loop: function (v) {\n"
         + "    calls.push(['loop', v]);\n"
         + "    return Promise.resolve({ok: true, data: {\n"
         + "      running: true, current: {lat: 35.0, lon: 139.0},\n"
         + "      distance_m: 0, elapsed_s: 0, following_roads: true, planned_path: []}});\n"
         + "  },\n"
-        + "  set_city_run_natural_motion: function (v) {\n"
+        + "  set_movement_simulation_natural_motion: function (v) {\n"
         + "    calls.push(['natural', v]);\n"
         + "    return Promise.resolve({ok: true, data: {\n"
         + "      running: true, current: {lat: 35.0, lon: 139.0},\n"
         + "      distance_m: 0, elapsed_s: 0, following_roads: true}});\n"
         + "  },\n"
-        + "  set_city_run_stationary_drift: function (v) {\n"
+        + "  set_movement_simulation_stationary_drift: function (v) {\n"
         + "    calls.push(['drift', v]);\n"
         + "    return Promise.resolve({ok: true, data: {\n"
         + "      running: true, current: {lat: 35.0, lon: 139.0},\n"
@@ -1400,9 +1400,9 @@ def test_live_toggles_and_destination_update_running_simulation():
         + "  }\n"
         + "}};\n"
         + "onDestinationToggle();\n"
-        + "byId('city-run-loop').checked = true; onCityRunLoopChange();\n"
-        + "byId('city-run-natural').checked = true; onCityRunNaturalChange();\n"
-        + "byId('city-run-drift').checked = true; onCityRunDriftChange();\n"
+        + "byId('movement-loop').checked = true; onMovementSimulationLoopChange();\n"
+        + "byId('movement-natural').checked = true; onMovementSimulationNaturalChange();\n"
+        + "byId('movement-drift').checked = true; onMovementSimulationDriftChange();\n"
         + "setTimeout(function () {\n"
         + "  console.log(JSON.stringify({calls: calls}));\n"
         + "}, 0);"
@@ -1546,21 +1546,21 @@ def test_save_device_position_pins_the_live_point():
 
 def test_destination_toggle_uses_and_clears_the_pin():
     statements = (
-        js_page("'city-run-dest': el(), 'city-run-dest-button': el()")
+        js_page("'movement-dest': el(), 'movement-dest-button': el()")
         + "onDestinationToggle();\n"
         + "const withoutPin = state.runDestination;\n"
         + "const errorText = logLatest();\n"
         + "state.searchPin = {latitude: 35.5, longitude: 139.5};\n"
         + "onDestinationToggle();\n"
         + "const dest = state.runDestination;\n"
-        + "const destText = byId('city-run-dest').textContent;\n"
-        + "const buttonText = byId('city-run-dest-button').textContent;\n"
+        + "const destText = byId('movement-dest').textContent;\n"
+        + "const buttonText = byId('movement-dest-button').textContent;\n"
         + "onDestinationToggle();\n"
         + "console.log(JSON.stringify({\n"
         + "  withoutPin: withoutPin, errorText: errorText, dest: dest,\n"
         + "  destText: destText, buttonText: buttonText,\n"
         + "  cleared: state.runDestination,\n"
-        + "  clearedText: byId('city-run-dest').textContent}));"
+        + "  clearedText: byId('movement-dest').textContent}));"
     )
     result = run_app_js(statements)
     assert result["withoutPin"] is None
@@ -1574,33 +1574,33 @@ def test_destination_toggle_uses_and_clears_the_pin():
 
 def test_pause_and_resume_flip_the_button_and_state():
     statements = (
-        js_page("'city-run-status': el(), 'city-run-pause-button': el()")
-        + "state.cityRunRunning = true;\n"
+        js_page("'movement-status': el(), 'movement-pause-button': el()")
+        + "state.movementRunning = true;\n"
         + "const calls = [];\n"
         + "window.pywebview = {api: {\n"
-        + "  pause_city_run: function () {\n"
+        + "  pause_movement_simulation: function () {\n"
         + "    calls.push('pause');\n"
         + "    return Promise.resolve({ok: true, data: {paused: true,\n"
         + "      running: true, current: {lat: 35.0, lon: 139.0},\n"
         + "      distance_m: 10, elapsed_s: 5, following_roads: true}});\n"
         + "  },\n"
-        + "  resume_city_run: function () {\n"
+        + "  resume_movement_simulation: function () {\n"
         + "    calls.push('resume');\n"
         + "    return Promise.resolve({ok: true, data: {paused: false,\n"
         + "      running: true, current: {lat: 35.0, lon: 139.0},\n"
         + "      distance_m: 10, elapsed_s: 5, following_roads: true}});\n"
         + "  }}};\n"
-        + "toggleCityRunPause();\n"
+        + "toggleMovementSimulationPause();\n"
         + "setTimeout(function () {\n"
-        + "  const paused = {flag: state.cityRunPaused,\n"
-        + "    label: byId('city-run-pause-button').textContent,\n"
-        + "    line: byId('city-run-status').textContent};\n"
-        + "  toggleCityRunPause();\n"
+        + "  const paused = {flag: state.movementPaused,\n"
+        + "    label: byId('movement-pause-button').textContent,\n"
+        + "    line: byId('movement-status').textContent};\n"
+        + "  toggleMovementSimulationPause();\n"
         + "  setTimeout(function () {\n"
         + "    console.log(JSON.stringify({calls: calls, paused: paused,\n"
-        + "      resumed: {flag: state.cityRunPaused,\n"
-        + "        label: byId('city-run-pause-button').textContent,\n"
-        + "        line: byId('city-run-status').textContent}}));\n"
+        + "      resumed: {flag: state.movementPaused,\n"
+        + "        label: byId('movement-pause-button').textContent,\n"
+        + "        line: byId('movement-status').textContent}}));\n"
         + "  }, 0);\n"
         + "}, 0);"
     )
@@ -1648,22 +1648,22 @@ def test_planned_route_line_tracks_and_clears():
     assert result["afterEmpty"] == 1
 
 
-def test_city_run_speed_change_pushes_only_while_running():
+def test_movement_simulation_speed_change_pushes_only_while_running():
     statements = (
-        js_page("'city-run-speed': el({value: '20'}),\n"
-                "  'city-run-status': el()")
+        js_page("'movement-speed': el({value: '20'}),\n"
+                "  'movement-status': el()")
         + "const calls = [];\n"
         + "window.pywebview = {api: {\n"
-        + "  set_city_run_speed: function (speed) {\n"
+        + "  set_movement_simulation_speed: function (speed) {\n"
         + "    calls.push(speed);\n"
         + "    return Promise.resolve({ok: true, data: {running: true,\n"
         + "      current: {lat: 35.0, lon: 139.0}, distance_m: 5,\n"
         + "      elapsed_s: 3, following_roads: false, paused: false}});\n"
         + "  }}};\n"
-        + "onCityRunSpeedChange();\n"
+        + "onMovementSimulationSpeedChange();\n"
         + "const idleCalls = calls.length;\n"
-        + "state.cityRunRunning = true;\n"
-        + "onCityRunSpeedChange();\n"
+        + "state.movementRunning = true;\n"
+        + "onMovementSimulationSpeedChange();\n"
         + "setTimeout(function () {\n"
         + "  console.log(JSON.stringify({calls: calls, idleCalls: idleCalls}));\n"
         + "}, 0);"
@@ -1703,8 +1703,8 @@ def test_sync_device_selection_recovers_the_highlight():
 
 def test_section_one_controls_exist_without_speed_presets():
     html = (WEB_DIR / "index.html").read_text(encoding="utf-8")
-    for marker in ('id="city-run-loop"', 'id="city-run-dest-button"',
-                   'id="city-run-pause-button"', 'id="location-filter"',
+    for marker in ('id="movement-loop"', 'id="movement-dest-button"',
+                   'id="movement-pause-button"', 'id="location-filter"',
                    'id="save-position"'):
         assert marker in html
     # Speed is a live number field; there are no preset buttons.
@@ -1721,31 +1721,31 @@ def test_section_one_controls_exist_without_speed_presets():
 
 def test_movement_panel_has_the_new_controls():
     html = (WEB_DIR / "index.html").read_text(encoding="utf-8")
-    assert 'id="city-run-natural"' in html
-    assert 'id="city-run-drift"' in html
-    assert 'id="city-run-routing-url"' in html
-    assert 'id="city-run-import-gpx"' in html
-    assert 'id="city-run-gpx-status"' in html
+    assert 'id="movement-natural"' in html
+    assert 'id="movement-drift"' in html
+    assert 'id="movement-routing-url"' in html
+    assert 'id="movement-import-gpx"' in html
+    assert 'id="movement-gpx-status"' in html
     assert 'id="gpx-file-input"' in html
     assert 'accept=".gpx,application/gpx+xml"' in html
     # Export starts disabled: there is no trail to save until a run
     # records device positions.
-    assert 'id="city-run-export-gpx" type="button" disabled' in html
+    assert 'id="movement-export-gpx" type="button" disabled' in html
 
 
 def test_movement_controls_are_wired_in_init():
     js = (WEB_DIR / "app.js").read_text(encoding="utf-8")
     wiring = js[js.index("function init()"):]
     assert (
-        "byId('city-run-natural').addEventListener('change'" in wiring
+        "byId('movement-natural').addEventListener('change'" in wiring
     )
-    assert "byId('city-run-drift').addEventListener('change'" in wiring
+    assert "byId('movement-drift').addEventListener('change'" in wiring
     assert (
-        "byId('city-run-routing-url').addEventListener('change', "
+        "byId('movement-routing-url').addEventListener('change', "
         "onRoutingUrlChange)" in wiring
     )
     assert (
-        "byId('city-run-import-gpx').addEventListener('click', "
+        "byId('movement-import-gpx').addEventListener('click', "
         "onImportGpxClick)" in wiring
     )
     assert (
@@ -1753,12 +1753,12 @@ def test_movement_controls_are_wired_in_init():
         in wiring
     )
     assert (
-        "byId('city-run-export-gpx').addEventListener('click', "
+        "byId('movement-export-gpx').addEventListener('click', "
         "onExportGpxClick)" in wiring
     )
 
 
-def test_start_city_run_sends_the_new_options():
+def test_start_movement_simulation_sends_the_new_options():
     js = (WEB_DIR / "app.js").read_text(encoding="utf-8")
     # The natural/drift flags and any imported GPX route travel with the
     # start call, after the destination and loop arguments.
@@ -1774,6 +1774,6 @@ def test_export_gpx_tracks_the_device_trail():
     # The export button is enabled only while the trail has points.
     assert "deviceTrailPoints.length === 0" in js
     # Preference round-trip covers the new controls.
-    assert "cityRunNatural" in js
-    assert "cityRunDrift" in js
+    assert "movementNatural" in js
+    assert "movementDrift" in js
     assert "routingUrl" in js

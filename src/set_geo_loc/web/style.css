@@ -618,15 +618,15 @@ tr.location.editing {
   padding: 3px 6px;
 }
 
-/* --- city run ---------------------------------------------------------- */
+/* --- movement simulation ---------------------------------------------------------- */
 
-.city-run-panel {
+.movement-panel {
   display: flex;
   flex-direction: column;
   gap: 8px;
 }
 
-.city-run-panel .field-label {
+.movement-panel .field-label {
   margin-bottom: 0;
 }
 
@@ -734,14 +734,14 @@ tr.location.editing {
   color: var(--text-secondary);
 }
 
-.city-run-status {
+.movement-status {
   margin: 0;
   font-size: 12px;
   font-variant-numeric: tabular-nums;
   color: var(--text-secondary);
 }
 
-.city-run-status.running {
+.movement-status.running {
   color: var(--success);
 }
 

@@ -6,7 +6,7 @@ Caveats:
 
 - router.project-osrm.org is a free demo server with no SLA; it can be
   slow, rate-limited or unavailable, which is why every failure falls
-  back to free wandering in the player (cityrun.py).
+  back to free wandering in the player (movement.py).
 - The driving profile follows drivable roads: it may use one-way streets
   and roads a pedestrian could not take, and it snaps to the nearest
   road, so the first step of a leg can jump.
@@ -19,7 +19,7 @@ The HTTP fetch is injectable, so tests run offline and deterministic.
 import logging
 import math
 
-from .cityrun import destination_point
+from .movement import destination_point
 
 _LOGGER = logging.getLogger(__name__)
 

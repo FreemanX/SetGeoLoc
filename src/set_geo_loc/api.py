@@ -16,7 +16,7 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 
 from . import applog, devicectl, routing, timezones
-from .cityrun import SPEED_MAX_KMH, SPEED_MIN_KMH, CityRun
+from .movement import SPEED_MAX_KMH, SPEED_MIN_KMH, MovementSimulation
 from .store import LocationStore, StoreError, validate_coordinates
 
 
@@ -99,7 +99,7 @@ class Api:
     """Methods exposed to the frontend as ``pywebview.api.<method>(...)``."""
 
     def __init__(self, runner=None, store_path=None, tz_lookup=None, now=None,
-                 city_run=None, fetch_json=None, opener=None):
+                 movement_simulation=None, fetch_json=None, opener=None):
         self._runner = runner
         self._store = LocationStore(store_path) if store_path else LocationStore()
         self._tz_lookup = tz_lookup or timezones.timezone_name
@@ -114,7 +114,7 @@ class Api:
         self._position_lock = threading.Lock()
         self._last_applied = {}
         self._last_udid = None
-        # Guards against a timed-out CityRun thread finishing a devicectl
+        # Guards against a timed-out MovementSimulation thread finishing a devicectl
         # call after set_location/set_coordinates/clear_location stopped it.
         self._accept_sim_position = False
         self._log_window = None
@@ -122,7 +122,7 @@ class Api:
         # OSRM-compatible server. Read per request, so a change applies
         # from the next planned leg on.
         self._routing_url = routing.OSRM_BASE_URL
-        self._city_run = city_run if city_run is not None else CityRun(
+        self._movement_simulation = movement_simulation if movement_simulation is not None else MovementSimulation(
             set_position=self._set_simulated_position,
             plan_leg=lambda lat, lon, rng, speed: routing.plan_leg(
                 lat, lon, rng, self._fetch_json, speed_kmh=speed,
@@ -213,7 +213,7 @@ class Api:
             # stop it fully before sending the new one.
             with self._position_lock:
                 self._accept_sim_position = False
-            self._city_run.stop()
+            self._movement_simulation.stop()
             devicectl.set_location(
                 udid, record["latitude"], record["longitude"], runner=self._runner
             )
@@ -234,7 +234,7 @@ class Api:
             # user just chose; stop it before sending the new one.
             with self._position_lock:
                 self._accept_sim_position = False
-            self._city_run.stop()
+            self._movement_simulation.stop()
             devicectl.set_location(
                 udid, lat, lon, runner=self._runner
             )
@@ -251,7 +251,7 @@ class Api:
             # stop it first so the clear is the last devicectl call.
             with self._position_lock:
                 self._accept_sim_position = False
-            self._city_run.stop()
+            self._movement_simulation.stop()
             devicectl.clear_location(udid, runner=self._runner)
             with self._position_lock:
                 self._last_applied.pop(udid, None)
@@ -312,11 +312,11 @@ class Api:
         if not text.startswith("http://") and not text.startswith("https://"):
             return _fail("The routing URL must start with http:// or https://.")
         self._routing_url = text
-        if hasattr(self._city_run, "replan"):
-            self._city_run.replan()
+        if hasattr(self._movement_simulation, "replan"):
+            self._movement_simulation.replan()
         return _ok({"url": text})
 
-    def start_city_run(self, udid, speed_kmh, dest_latitude=None,
+    def start_movement_simulation(self, udid, speed_kmh, dest_latitude=None,
                        dest_longitude=None, loop=False, natural_motion=False,
                        stationary_drift=False, gpx_points=None):
         """Start the movement simulation from the last applied position.
@@ -367,39 +367,39 @@ class Api:
                 options["stationary_drift"] = True
             if gpx is not None:
                 options["gpx_points"] = gpx
-            self._city_run.start(udid, latitude, longitude, speed, **options)
-            return _ok(self._city_run.status())
+            self._movement_simulation.start(udid, latitude, longitude, speed, **options)
+            return _ok(self._movement_simulation.status())
         except Exception as exc:
             return _fail(exc)
 
-    def pause_city_run(self):
+    def pause_movement_simulation(self):
         """Freeze the active run: position and elapsed time stop."""
         try:
-            self._city_run.pause()
-            return _ok(self._city_run.status())
+            self._movement_simulation.pause()
+            return _ok(self._movement_simulation.status())
         except Exception as exc:
             return _fail(exc)
 
-    def resume_city_run(self):
+    def resume_movement_simulation(self):
         """Continue a paused run; paused time is not counted."""
         try:
-            self._city_run.resume()
-            return _ok(self._city_run.status())
+            self._movement_simulation.resume()
+            return _ok(self._movement_simulation.status())
         except Exception as exc:
             return _fail(exc)
 
-    def set_city_run_speed(self, speed_kmh):
+    def set_movement_simulation_speed(self, speed_kmh):
         """Change the run speed live; distance and elapsed time continue."""
         try:
             speed = _to_ranged_float(
                 speed_kmh, "Speed (km/h)", SPEED_MIN_KMH, SPEED_MAX_KMH
             )
-            self._city_run.set_speed(speed)
-            return _ok(self._city_run.status())
+            self._movement_simulation.set_speed(speed)
+            return _ok(self._movement_simulation.status())
         except Exception as exc:
             return _fail(exc)
 
-    def set_city_run_destination(self, dest_latitude=None, dest_longitude=None):
+    def set_movement_simulation_destination(self, dest_latitude=None, dest_longitude=None):
         """Set or clear the active run destination live."""
         try:
             dest = None
@@ -410,47 +410,47 @@ class Api:
                 dest_lon = _to_float(dest_longitude, "Destination longitude")
                 validate_coordinates(dest_lat, dest_lon)
                 dest = (dest_lat, dest_lon)
-            self._city_run.set_destination(dest)
-            return _ok(self._city_run.status())
+            self._movement_simulation.set_destination(dest)
+            return _ok(self._movement_simulation.status())
         except Exception as exc:
             return _fail(exc)
 
-    def set_city_run_loop(self, loop):
+    def set_movement_simulation_loop(self, loop):
         """Toggle loop-back mode on an active run."""
         try:
-            self._city_run.set_loop(bool(loop))
-            return _ok(self._city_run.status())
+            self._movement_simulation.set_loop(bool(loop))
+            return _ok(self._movement_simulation.status())
         except Exception as exc:
             return _fail(exc)
 
-    def set_city_run_natural_motion(self, enabled):
+    def set_movement_simulation_natural_motion(self, enabled):
         """Toggle natural motion on an active run."""
         try:
-            self._city_run.set_natural_motion(bool(enabled))
-            return _ok(self._city_run.status())
+            self._movement_simulation.set_natural_motion(bool(enabled))
+            return _ok(self._movement_simulation.status())
         except Exception as exc:
             return _fail(exc)
 
-    def set_city_run_stationary_drift(self, enabled):
+    def set_movement_simulation_stationary_drift(self, enabled):
         """Toggle stationary GPS drift on an active run."""
         try:
-            self._city_run.set_stationary_drift(bool(enabled))
-            return _ok(self._city_run.status())
+            self._movement_simulation.set_stationary_drift(bool(enabled))
+            return _ok(self._movement_simulation.status())
         except Exception as exc:
             return _fail(exc)
 
-    def stop_city_run(self):
-        """Stop the active city run; keeps the last status visible."""
+    def stop_movement_simulation(self):
+        """Stop the active movement simulation; keeps the last status visible."""
         try:
-            self._city_run.stop()
-            return _ok(self._city_run.status())
+            self._movement_simulation.stop()
+            return _ok(self._movement_simulation.status())
         except Exception as exc:
             return _fail(exc)
 
-    def city_run_status(self):
-        """Live status of the city run: positions, distance, time, error."""
+    def movement_simulation_status(self):
+        """Live status of the movement simulation: positions, distance, time, error."""
         try:
-            return _ok(self._city_run.status())
+            return _ok(self._movement_simulation.status())
         except Exception as exc:
             return _fail(exc)
 
@@ -581,14 +581,14 @@ class Api:
         return _ok()
 
     def _set_simulated_position(self, udid, latitude, longitude):
-        """Bridge the city-run player to devicectl (used by the default run)."""
+        """Bridge the movement-simulation player to devicectl (used by the default run)."""
         devicectl.set_location(udid, latitude, longitude, runner=self._runner)
         # The simulation moved the device, so the app's record of the
         # last set position moves with it; the next run continues from
         # there instead of jumping back to its start. Ignore late updates
         # from a thread whose stop timed out or was superseded.
         with self._position_lock:
-            if self._accept_sim_position and self._city_run.is_current_thread():
+            if self._accept_sim_position and self._movement_simulation.is_current_thread():
                 self._last_applied[udid] = (latitude, longitude)
 
     def _find_location(self, location_id):
