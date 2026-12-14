@@ -12,6 +12,9 @@ from .store import PROJECT_ROOT
 
 LOG_PATH = PROJECT_ROOT / "set_geo_loc.log"
 LOG_FORMAT = "%(asctime)s %(levelname)s %(name)s: %(message)s"
+# The log window splits its view into sessions at this message; the web
+# page keeps the same literal in its SESSION_START constant.
+SESSION_START_MESSAGE = "set-geo-loc starting"
 
 
 def configure(path=LOG_PATH):

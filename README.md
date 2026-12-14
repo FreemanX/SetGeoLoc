@@ -24,7 +24,7 @@ locations.
   sent points include the coordinates they carry, and the panel keeps the
   last few messages while you scroll up through the history. Clicking the
   app icon opens the full log in its own window, where the text is
-  selectable and copyable.
+  selectable, copyable, colored by level and split into sessions.
 - Shows each location's timezone (derived offline from the coordinates via
   timezonefinder) and its current local time.
 - Interactive map above the table (Leaflet, bundled locally, no API keys):

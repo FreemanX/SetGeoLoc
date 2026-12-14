@@ -16,7 +16,7 @@ ICON_PATH = WEB_DIR / "logo.png"
 
 def main():
     applog.configure()
-    logging.getLogger(__name__).info("set-geo-loc starting")
+    logging.getLogger(__name__).info(applog.SESSION_START_MESSAGE)
     webview.create_window(
         WINDOW_TITLE,
         str(INDEX_PATH),

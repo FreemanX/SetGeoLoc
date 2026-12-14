@@ -232,6 +232,62 @@ def test_log_page_has_no_copy_button():
     assert "copy_log_text" not in api
 
 
+def test_log_page_colors_levels_and_splits_sessions():
+    html = (WEB_DIR / "log.html").read_text(encoding="utf-8")
+    applog = (WEB_DIR.parent / "applog.py").read_text(encoding="utf-8")
+    assert ".lv-warning" in html and ".lv-error" in html
+    assert "session-sep" in html
+    # The session marker literal must match on both sides, or the view
+    # stops drawing separators.
+    marker = applog.split('SESSION_START_MESSAGE = "')[1].split('"')[0]
+    assert "var SESSION_START = '" + marker + "';" in html
+
+
+def test_log_render_marks_sessions_and_levels():
+    script = (
+        (WEB_DIR / "log.html")
+        .read_text(encoding="utf-8")
+        .split("<script>")[1]
+        .split("</script>")[0]
+    )
+    node = (
+        "const rows = [];\n"
+        "const logEl = {textContent: '',\n"
+        "  appendChild: function (n) {\n"
+        "    rows.push(n.className + '|' + n.textContent);\n"
+        "  },\n"
+        "  addEventListener: function () {}};\n"
+        "global.window = {addEventListener: function () {}};\n"
+        "global.document = {\n"
+        "  getElementById: function () { return logEl; },\n"
+        "  createElement: function () {\n"
+        "    return {className: '', textContent: ''};\n"
+        "  }};\n"
+        + script
+        + "\nrender('2026-12-14 16:02:11,001 INFO set_geo_loc.app:"
+        " set-geo-loc starting\\n"
+        "2026-12-14 16:02:12,002 WARNING set_geo_loc.api: slow\\n"
+        "2026-12-14 16:02:13,003 ERROR set_geo_loc.api: boom\\n"
+        "Traceback: bad\\n"
+        "2026-12-14 16:05:00,000 INFO set_geo_loc.app:"
+        " set-geo-loc starting');\n"
+        "console.log(JSON.stringify(rows));"
+    )
+    result = node_eval(node)
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout) == [
+        "session-sep|session 2026-12-14 16:02:11",
+        "lv-info|2026-12-14 16:02:11,001 INFO set_geo_loc.app:"
+        " set-geo-loc starting",
+        "lv-warning|2026-12-14 16:02:12,002 WARNING set_geo_loc.api: slow",
+        "lv-error|2026-12-14 16:02:13,003 ERROR set_geo_loc.api: boom",
+        "lv-error|Traceback: bad",
+        "session-sep|session 2026-12-14 16:05:00",
+        "lv-info|2026-12-14 16:05:00,000 INFO set_geo_loc.app:"
+        " set-geo-loc starting",
+    ]
+
+
 def test_render_devices_picks_the_first_device_until_chosen():
     # Clear (and every device-scoped button) stays disabled without a
     # selection, so loading the list picks the first device by default.

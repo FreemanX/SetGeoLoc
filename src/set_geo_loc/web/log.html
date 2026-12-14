@@ -19,7 +19,7 @@
     border-bottom: 1px solid #3a3b44;
   }
   button { font: inherit; padding: 4px 10px; }
-  pre {
+  #log {
     margin: 0;
     padding: 12px;
     white-space: pre-wrap;
@@ -27,18 +27,54 @@
     user-select: text;
     cursor: text;
   }
+  .session-sep {
+    margin: 16px 0 6px;
+    padding-top: 6px;
+    border-top: 1px solid #3a3d46;
+    color: #8a8f98;
+  }
+  .session-sep:first-child { margin-top: 0; }
+  .lv-warning { color: #e8c46b; }
+  .lv-error { color: #f28b82; }
 </style>
 </head>
 <body>
 <header>
   <button type="button" id="refresh">Refresh</button>
 </header>
-<pre id="log">loading...</pre>
+<div id="log">loading...</div>
 <script>
+  // Matches the applog format: asctime, level, logger name, message.
+  var LINE_RE =
+    /^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2},\d{3}) (DEBUG|INFO|WARNING|ERROR|CRITICAL) (\S+): ?(.*)$/;
+  // Same literal as applog.SESSION_START_MESSAGE: each occurrence opens
+  // a new session block in the view.
+  var SESSION_START = 'set-geo-loc starting';
+
+  function render(text) {
+    var el = document.getElementById('log');
+    el.textContent = '';
+    var level = '';
+    text.split('\n').forEach(function (line) {
+      var m = LINE_RE.exec(line);
+      if (m && m[4] === SESSION_START) {
+        var sep = document.createElement('div');
+        sep.className = 'session-sep';
+        sep.textContent = 'session ' + m[1].slice(0, 19);
+        el.appendChild(sep);
+      }
+      // Continuation lines (tracebacks) keep the level of the record.
+      if (m) level = 'lv-' + m[2].toLowerCase();
+      var row = document.createElement('div');
+      row.className = level;
+      row.textContent = line;
+      el.appendChild(row);
+    });
+  }
+
   function load() {
     window.pywebview.api.get_log_text().then(function (result) {
-      var el = document.getElementById('log');
-      el.textContent = result.ok ? result.data.text : (result.error || 'no log');
+      render(result.ok ? result.data.text : (result.error || 'no log'));
     });
   }
   document.getElementById('refresh').addEventListener('click', load);
