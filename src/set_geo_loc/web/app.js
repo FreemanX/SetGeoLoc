@@ -393,16 +393,13 @@ function onSearchSubmit(event) {
 }
 
 // Results are offered as a dropdown: one control line instead of up to
-// five stacked buttons. Picking an entry pins it on the map, the same
-// way the old list rows did.
+// five stacked buttons. The first result is selected and pinned as soon
+// as the dropdown fills, so the dropdown always mirrors the current pin;
+// picking another entry repins the map.
 function renderSearchResults(results) {
   const list = byId('search-results');
   list.textContent = '';
   state.searchResults = results.slice(0, 5);
-  const placeholder = document.createElement('option');
-  placeholder.value = '';
-  placeholder.textContent = 'Select a result...';
-  list.appendChild(placeholder);
   state.searchResults.forEach(function (result, index) {
     const option = document.createElement('option');
     option.value = String(index);
@@ -410,12 +407,13 @@ function renderSearchResults(results) {
     list.appendChild(option);
   });
   list.classList.remove('hidden');
+  if (state.searchResults.length > 0) {
+    pinSearchResult(state.searchResults[0], 14);
+  }
 }
 
 function onSearchResultPick() {
-  const value = byId('search-results').value;
-  if (value === '') return;
-  const result = state.searchResults[Number(value)];
+  const result = state.searchResults[Number(byId('search-results').value)];
   if (result) pinSearchResult(result, 14);
 }
 

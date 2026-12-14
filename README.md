@@ -11,8 +11,9 @@ locations.
 - Lists the devices devicectl knows about (physical and simulator); pick one
   from the selector and press Refresh to rescan.
 - Find a place by name (searched online through Nominatim) or paste
-  coordinates; the result is pinned on the map, the name field is prefilled
-  (a raw coordinate pin keeps the name field as it was) and one click adds it.
+  coordinates; the top result is pinned on the map and the name field is
+  prefilled right away (a raw coordinate pin keeps the name field as it
+  was), the dropdown switches the pin, and one click adds it.
   Go to sends the pinned point (or the typed coordinate) to the device
   without saving it.
   Locations persist in `locations.json` in the project directory (gitignored).

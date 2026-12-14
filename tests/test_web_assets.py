@@ -370,8 +370,8 @@ def test_successful_add_clears_search_and_hides_the_row_but_keeps_the_name():
         + "  list_locations: function () {\n"
         + "    return Promise.resolve({ok: true, data: []});\n"
         + "  }}};\n"
-        + "pinSearchResult({name: 'Tokyo Tower, Tokyo, Japan',\n"
-        + "  latitude: 35.66, longitude: 139.74}, 14);\n"
+        + "renderSearchResults([{name: 'Tokyo Tower, Tokyo, Japan',\n"
+        + "  latitude: 35.66, longitude: 139.74}]);\n"
         + "// The user shortens the prefilled display name before adding.\n"
         + "byId('name').value = 'Tokyo Tower';\n"
         + "addLocation({preventDefault: function () {}});\n"
@@ -724,15 +724,18 @@ def test_search_results_render_as_dropdown_options_and_picking_pins():
         + "const labels = sel.children.map(function (o) {\n"
         + "  return o.textContent;});\n"
         + "const hiddenAfterRender = sel.classes.indexOf('hidden');\n"
+        + "const pinAfterRender = state.searchPin && state.searchPin.name;\n"
         + "sel.value = '2';\n"
         + "onSearchResultPick();\n"
         + "console.log(JSON.stringify({\n"
         + "  labels: labels, hiddenAfterRender: hiddenAfterRender,\n"
+        + "  pinAfterRender: pinAfterRender,\n"
         + "  pinName: state.searchPin && state.searchPin.name}));"
     )
     result = run_app_js(statements)
-    assert result["labels"] == ["Select a result...", "A", "B", "C", "D", "E"]
+    assert result["labels"] == ["A", "B", "C", "D", "E"]
     assert result["hiddenAfterRender"] == -1
+    assert result["pinAfterRender"] == "A"  # first result pinned on fill
     assert result["pinName"] == "C"
 
 
@@ -751,15 +754,13 @@ def test_clearing_search_results_empties_and_hides_the_dropdown():
     assert result == {"children": 0, "hidden": True}
 
 
-def test_picking_the_placeholder_option_pins_nothing():
+def test_first_result_is_pinned_as_soon_as_the_dropdown_fills():
     statements = (
         js_page("'search-results': searchSelectStub()")
         + SEARCH_SELECT_STUB
         + "renderSearchResults([{name: 'A', latitude: 1, longitude: 2}]);\n"
-        + "const sel = byId('search-results');\n"
-        + "sel.value = '';\n"
-        + "onSearchResultPick();\n"
-        + "console.log(JSON.stringify({pin: state.searchPin}));"
+        + "console.log(JSON.stringify({\n"
+        + "  pinName: state.searchPin && state.searchPin.name}));"
     )
     result = run_app_js(statements)
-    assert result["pin"] is None
+    assert result["pinName"] == "A"
