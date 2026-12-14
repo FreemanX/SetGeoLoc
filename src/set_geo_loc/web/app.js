@@ -118,6 +118,9 @@ function updateActionState() {
         btn.id === 'movement-pause-button') {
       disabled = disabled || !state.movementRunning;
     }
+    if (btn.id === 'movement-start-button') {
+      disabled = disabled || (state.movementRunning && !state.movementPaused);
+    }
     if (btn.id === 'go-to-button') {
       // Go to needs a real point in the panel: a pinned search result,
       // pasted coordinates or a map click.
@@ -1372,6 +1375,10 @@ function clearRunDestination() {
 }
 
 function startMovementSimulation() {
+  if (state.movementRunning && state.movementPaused) {
+    toggleMovementSimulationPause();
+    return;
+  }
   const device = selectedDevice();
   if (!device) {
     setStatus('Select a device first.', 'error');

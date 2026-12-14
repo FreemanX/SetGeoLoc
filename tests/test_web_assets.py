@@ -1416,6 +1416,43 @@ def test_live_toggles_and_destination_update_running_simulation():
     ]
 
 
+def test_start_while_paused_resumes_instead_of_restarting():
+    statements = (
+        js_page("'movement-status': el(), 'movement-pause-button': el()")
+        + "const calls = [];\n"
+        + "state.devices = [{name: 'test device', udid: 'u'}];\n"
+        + "state.selectedUdid = 'u';\n"
+        + "state.movementRunning = true;\n"
+        + "state.movementPaused = true;\n"
+        + "window.pywebview = {api: {\n"
+        + "  resume_movement_simulation: function () {\n"
+        + "    calls.push('resume');\n"
+        + "    return Promise.resolve({ok: true, data: {\n"
+        + "      running: true, paused: false,\n"
+        + "      current: {lat: 35.0, lon: 139.0}, distance_m: 150,\n"
+        + "      elapsed_s: 20, following_roads: true}});\n"
+        + "  },\n"
+        + "  start_movement_simulation: function () {\n"
+        + "    calls.push('start');\n"
+        + "    return Promise.resolve({ok: true, data: {}});\n"
+        + "  }\n"
+        + "}};\n"
+        + "startMovementSimulation();\n"
+        + "setTimeout(function () {\n"
+        + "  console.log(JSON.stringify({\n"
+        + "    calls: calls,\n"
+        + "    paused: state.movementPaused,\n"
+        + "    pauseLabel: byId('movement-pause-button').textContent}));\n"
+        + "}, 0);"
+    )
+    result = run_app_js(statements)
+    assert result == {
+        "calls": ["resume"],
+        "paused": False,
+        "pauseLabel": "Pause",
+    }
+
+
 # --- section 1: destinations, pause, per-device state, ergonomics ------
 
 def test_sort_devices_puts_connected_booted_devices_first():
