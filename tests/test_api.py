@@ -475,6 +475,20 @@ def test_start_city_run_rejects_speed_out_of_range(tmp_path):
     assert city_run.calls == []
 
 
+def test_search_and_set_coordinates_stop_an_active_movement_run(tmp_path):
+    city_run = FakeCityRun()
+
+    def offline(url, headers):
+        raise RuntimeError("offline")
+
+    api = make_api(tmp_path, city_run=city_run, fetch_json=offline)
+    api.set_coordinates("udid-1", 35.0, 139.0)
+    assert city_run.calls == [("stop",)]
+    result = api.search_places("tokyo")
+    assert result["ok"] is False
+    assert city_run.calls == [("stop",), ("stop",)]
+
+
 def test_clear_stops_an_active_movement_run_first(tmp_path):
     log = []
 

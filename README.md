@@ -39,7 +39,7 @@ locations.
   when the routing service is reachable; the status line tracks
   distance and time. It starts from the location the app last set:
   devicectl cannot report the device's active position, so set a
-  location first.
+  location first. Search and Go to stop an active run first.
 
 ## Requirements
 

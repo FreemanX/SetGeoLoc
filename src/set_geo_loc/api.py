@@ -131,6 +131,9 @@ class Api:
             lat = _to_float(latitude, "Latitude")
             lon = _to_float(longitude, "Longitude")
             validate_coordinates(lat, lon)
+            # A running movement simulation would overwrite the point the
+            # user just chose; stop it before sending the new one.
+            self._city_run.stop()
             devicectl.set_location(
                 udid, lat, lon, runner=self._runner
             )
@@ -169,6 +172,9 @@ class Api:
             text = query.strip() if isinstance(query, str) else ""
             if not text:
                 return _fail("Enter a place to search for.")
+            # A running movement simulation would fight the point the user
+            # is about to pick; stop it as the search begins.
+            self._city_run.stop()
             params = urllib.parse.urlencode(
                 {"q": text, "format": "json", "limit": NOMINATIM_LIMIT}
             )
