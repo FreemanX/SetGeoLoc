@@ -15,7 +15,7 @@ locations.
   coordinates; the top result is pinned on the map and the name field is
   prefilled right away (a raw coordinate pin keeps the name field as it
   was), the dropdown switches the pin, and one click adds it.
-  Go to stays disabled until the panel holds a point, then sends that
+  Go stays disabled until the panel holds a point, then sends that
   point to the device without saving it.
   Locations persist in `locations.json` in the project directory (gitignored).
 - Apply a location to the selected device or clear the simulation; every
@@ -34,6 +34,9 @@ locations.
   point, so the set location never leaves the frame.
 - Click a column header (name, latitude, longitude, timezone) to sort the
   table; the sort survives reloads.
+- Row actions sit behind the `...` button on each row: Edit turns the
+  name and coordinates into inputs with Save and Cancel; Remove asks
+  again before deleting.
 - The table refreshes itself within a couple of seconds when
   `locations.json` changes on disk.
 - Movement simulation: after applying a location, simulate movement
@@ -41,7 +44,7 @@ locations.
   when the routing service is reachable; the status line tracks
   distance and time. It starts from the location the app last set:
   devicectl cannot report the device's active position, so set a
-  location first. Go to and Set stop an active run first.
+  location first. Both Go buttons stop an active run first.
 
 ## Requirements
 

@@ -20,6 +20,8 @@ const state = {
   // The position the app last set on the device ({latitude,
   // longitude} or null); drives the iPhone device marker.
   devicePosition: null,
+  // The saved location being edited in the table, or null.
+  editingId: null,
 };
 
 function byId(id) {
@@ -231,22 +233,32 @@ function updateSortHeaders() {
 }
 
 function locationRow(location) {
+  const editing = state.editingId === location.id;
   const tr = document.createElement('tr');
   tr.className = 'location' +
-    (location.id === state.lastAppliedId ? ' current' : '');
+    (location.id === state.lastAppliedId ? ' current' : '') +
+    (editing ? ' editing' : '');
   tr.dataset.id = location.id;
   tr.dataset.offset = location.utc_offset_minutes == null
     ? '' : String(location.utc_offset_minutes);
 
+  // While the row is being edited the three editable columns hold
+  // input fields; the references feed saveEdit().
+  const fields = editing ? {} : null;
   const nameCell = document.createElement('td');
-  const nameLine = document.createElement('div');
-  nameLine.className = 'location-name';
-  nameLine.textContent = location.name;
-  nameCell.appendChild(nameLine);
+  if (editing) {
+    fields.name = editInput(location.name, 'name');
+    nameCell.appendChild(fields.name);
+  } else {
+    const nameLine = document.createElement('div');
+    nameLine.className = 'location-name';
+    nameLine.textContent = location.name;
+    nameCell.appendChild(nameLine);
+  }
   tr.appendChild(nameCell);
 
-  tr.appendChild(numCell(fmtCoord(location.latitude)));
-  tr.appendChild(numCell(fmtCoord(location.longitude)));
+  tr.appendChild(coordCell(location, 'latitude', fields));
+  tr.appendChild(coordCell(location, 'longitude', fields));
 
   const tzCell = document.createElement('td');
   tzCell.className = 'tz';
@@ -261,46 +273,163 @@ function locationRow(location) {
   tr.appendChild(clockCell);
 
   const actionsCell = document.createElement('td');
-  actionsCell.appendChild(locationActions(location));
+  actionsCell.appendChild(editing
+    ? editActions(fields, location)
+    : locationActions(location));
   tr.appendChild(actionsCell);
-  // Clicking a row zooms the map to that location; the Set/Remove
-  // buttons in the row are not row clicks.
+  // Clicking a row zooms the map to that location; the buttons and the
+  // edit fields in the row are not row clicks, and an open edit keeps
+  // the view still.
   tr.addEventListener('click', function (event) {
-    if (event.target.closest('button')) return;
+    if (state.editingId === location.id) return;
+    if (event.target.closest('button') || event.target.closest('input')) return;
     focusLocation(location);
   });
   return tr;
 }
 
-function numCell(text) {
+function coordCell(location, field, fields) {
   const td = document.createElement('td');
   td.className = 'num';
-  td.textContent = text;
+  if (fields) {
+    fields[field] = editInput(String(location[field]), field);
+    td.appendChild(fields[field]);
+  } else {
+    td.textContent = fmtCoord(location[field]);
+  }
   return td;
+}
+
+function editInput(value, field) {
+  const input = document.createElement('input');
+  input.type = 'text';
+  input.className = 'edit-input';
+  input.dataset.field = field;
+  input.value = value;
+  return input;
 }
 
 function locationActions(location) {
   const actions = document.createElement('div');
   actions.className = 'location-actions';
 
-  const setButton = document.createElement('button');
-  setButton.type = 'button';
-  setButton.textContent = 'Set';
-  setButton.dataset.needsDevice = 'true';
-  setButton.addEventListener('click', function () {
+  const goButton = document.createElement('button');
+  goButton.type = 'button';
+  goButton.textContent = 'Go';
+  goButton.dataset.needsDevice = 'true';
+  goButton.addEventListener('click', function () {
     applyLocation(location);
   });
-  actions.appendChild(setButton);
+  actions.appendChild(goButton);
 
-  const removeButton = document.createElement('button');
-  removeButton.type = 'button';
-  removeButton.className = 'remove';
-  removeButton.textContent = 'Remove';
-  removeButton.addEventListener('click', function () {
-    armRemove(removeButton, location);
+  // Row actions (Edit / Remove) live behind a small popup menu.
+  const menuButton = document.createElement('button');
+  menuButton.type = 'button';
+  menuButton.className = 'row-menu-button';
+  menuButton.textContent = '...';
+  menuButton.setAttribute('aria-label', 'Row actions');
+  menuButton.addEventListener('click', function () {
+    openRowMenu(menuButton, location);
   });
-  actions.appendChild(removeButton);
+  actions.appendChild(menuButton);
   return actions;
+}
+
+function editActions(fields, location) {
+  const actions = document.createElement('div');
+  actions.className = 'location-actions';
+
+  const saveButton = document.createElement('button');
+  saveButton.type = 'button';
+  saveButton.className = 'primary';
+  saveButton.textContent = 'Save';
+  saveButton.addEventListener('click', function () {
+    saveEdit(fields, location);
+  });
+  actions.appendChild(saveButton);
+
+  const cancelButton = document.createElement('button');
+  cancelButton.type = 'button';
+  cancelButton.textContent = 'Cancel';
+  cancelButton.addEventListener('click', cancelEdit);
+  actions.appendChild(cancelButton);
+  return actions;
+}
+
+function saveEdit(fields, location) {
+  const latitude = Number(fields.latitude.value);
+  const longitude = Number(fields.longitude.value);
+  if (!isFinite(latitude) || !isFinite(longitude)) {
+    setStatus('Latitude and longitude must be numbers.', 'error');
+    return;
+  }
+  const name = fields.name.value.trim();
+  runBusy(function () {
+    setStatus('Saving "' + location.name + '"...', 'info');
+    return call('update_location', location.id, name, latitude, longitude)
+      .then(function (result) {
+        if (!result.ok) {
+          setStatus(result.error, 'error');
+          return;
+        }
+        state.editingId = null;
+        setStatus('Saved "' + name + '".', 'success');
+        return reloadLocations();
+      });
+  });
+}
+
+function cancelEdit() {
+  if (state.editingId === null) return;
+  state.editingId = null;
+  renderLocations();
+}
+
+// The row action menu: one popup at a time, anchored under its button.
+let rowMenu = null;
+
+function closeRowMenu() {
+  if (!rowMenu) return;
+  document.body.removeChild(rowMenu);
+  rowMenu = null;
+}
+
+function openRowMenu(anchor, location) {
+  if (rowMenu && rowMenu.anchor === anchor) {
+    closeRowMenu();
+    return;
+  }
+  const rect = anchor.getBoundingClientRect();
+  closeRowMenu();
+  cancelEdit();
+  const menu = document.createElement('div');
+  menu.className = 'row-menu';
+  menu.style.left = Math.max(8, rect.right - 120) + 'px';
+  menu.style.top = rect.bottom + 4 + 'px';
+  menu.anchor = anchor;
+
+  const editItem = document.createElement('button');
+  editItem.type = 'button';
+  editItem.textContent = 'Edit';
+  editItem.addEventListener('click', function () {
+    closeRowMenu();
+    state.editingId = location.id;
+    renderLocations();
+  });
+  menu.appendChild(editItem);
+
+  // Remove keeps its two-step confirmation inside the menu.
+  const removeItem = document.createElement('button');
+  removeItem.type = 'button';
+  removeItem.className = 'remove';
+  removeItem.textContent = 'Remove';
+  removeItem.addEventListener('click', function () {
+    armRemove(removeItem, location);
+  });
+  menu.appendChild(removeItem);
+
+  document.body.appendChild(menu);
+  rowMenu = menu;
 }
 
 function fmtCoord(value) {
@@ -558,6 +687,7 @@ function validateAdd(name, lat, lon) {
 }
 
 function removeLocation(location) {
+  closeRowMenu();
   runBusy(function () {
     setStatus('Removing "' + location.name + '"...', 'info');
     return call('remove_location', location.id).then(function (result) {
@@ -1120,8 +1250,22 @@ function onDeviceChange() {
 }
 
 function onAnyClick(event) {
-  if (!event.target.closest || !event.target.closest('button.remove')) {
+  const target = event.target;
+  if (!target || !target.closest) return;
+  if (!target.closest('button.remove')) {
     disarmAll();
+  }
+  if (rowMenu && !target.closest('.row-menu') &&
+      !target.closest('.row-menu-button')) {
+    closeRowMenu();
+  }
+  // Any button outside the editing row cancels the edit; the menu and
+  // its own trigger are exempt so opening a menu still works.
+  if (state.editingId && target.closest('button') &&
+      !target.closest('tr.editing') &&
+      !target.closest('.row-menu') &&
+      !target.closest('.row-menu-button')) {
+    cancelEdit();
   }
 }
 
@@ -1149,6 +1293,12 @@ function init() {
   });
   document.addEventListener('click', onAnyClick);
   document.addEventListener('click', onExternalLinkClick, true);
+  document.addEventListener('keydown', function (event) {
+    if (event.key === 'Escape') {
+      closeRowMenu();
+      cancelEdit();
+    }
+  });
   updateActionState();
   setInterval(tickClocks, 1000);
   setInterval(pollCityRunStatus, 1000);

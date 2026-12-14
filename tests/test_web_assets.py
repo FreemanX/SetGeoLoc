@@ -145,7 +145,7 @@ def test_app_js_pins_map_clicks_like_pasted_coordinates():
 
 def test_table_row_click_zooms_and_opens_popup():
     js = (WEB_DIR / "app.js").read_text(encoding="utf-8")
-    # The row click must ignore clicks on the Set/Remove buttons.
+    # The row click must ignore clicks on the row buttons and edit fields.
     assert "event.target.closest('button')" in js
     focus = js[js.index("function focusLocation"):]
     assert "fitBounds(L.latLngBounds(points), {maxZoom: 14})" in focus
@@ -288,6 +288,115 @@ def test_log_render_marks_sessions_and_levels():
     ]
 
 
+# --- row actions and inline editing ------------------------------------
+
+CREATED_COLLECTOR = (
+    "const created = [];\n"
+    "document.createElement = function (tag) {\n"
+    "  const n = el();\n"
+    "  n.tag = tag;\n"
+    "  n.appendChild = function (c) { n.childNodes.push(c); };\n"
+    "  created.push(n);\n"
+    "  return n;\n"
+    "};\n"
+)
+
+
+def test_row_actions_are_go_and_a_menu_button():
+    js = (WEB_DIR / "app.js").read_text(encoding="utf-8")
+    actions = js[js.index("function locationActions") :
+                 js.index("function editActions")]
+    assert "textContent = 'Go';" in actions
+    assert "textContent = '...';" in actions
+    assert "textContent = 'Set';" not in actions
+    assert "textContent = 'Remove';" not in actions
+    html = (WEB_DIR / "index.html").read_text(encoding="utf-8")
+    assert 'id="go-to-button" type="button" data-needs-device="true">Go</button>' in html
+
+
+def test_edit_mode_renders_inputs_and_save_cancel():
+    statements = (
+        js_page()
+        + CREATED_COLLECTOR
+        + "state.editingId = 'loc-1';\n"
+        + "locationRow({id: 'loc-1', name: 'Home', latitude: 35.68,\n"
+        + "  longitude: 139.76, timezone: 'Asia/Tokyo',\n"
+        + "  utc_offset_minutes: 540});\n"
+        + "console.log(JSON.stringify({\n"
+        + "  inputs: created.filter(function (n) {\n"
+        + "    return n.tag === 'input';\n"
+        + "  }).map(function (n) {\n"
+        + "    return [n.dataset.field, n.value];\n"
+        + "  }),\n"
+        + "  buttons: created.filter(function (n) {\n"
+        + "    return n.tag === 'button';\n"
+        + "  }).map(function (n) {\n"
+        + "    return n.textContent;\n"
+        + "  }),\n"
+        + "  editing: created[0].className.indexOf('editing') >= 0}));\n"
+    )
+    result = run_app_js(statements)
+    assert result["inputs"] == [
+        ["name", "Home"],
+        ["latitude", "35.68"],
+        ["longitude", "139.76"],
+    ]
+    assert result["buttons"] == ["Save", "Cancel"]
+    assert result["editing"] is True
+
+
+def test_open_row_menu_lists_edit_and_remove():
+    statements = (
+        js_page()
+        + CREATED_COLLECTOR
+        + "document.body = el({appendChild: function (n) {\n"
+        + "  this.childNodes.push(n);\n"
+        + "}});\n"
+        + "openRowMenu(el(), {id: 'loc-1', name: 'Home'});\n"
+        + "const menu = document.body.childNodes[0];\n"
+        + "console.log(JSON.stringify({\n"
+        + "  items: menu.childNodes.map(function (n) {\n"
+        + "    return n.textContent;\n"
+        + "  }),\n"
+        + "  left: menu.style.left,\n"
+        + "  top: menu.style.top,\n"
+        + "  open: rowMenu !== null}));\n"
+    )
+    result = run_app_js(statements)
+    assert result["items"] == ["Edit", "Remove"]
+    assert result["left"] == "8px" and result["top"] == "28px"
+    assert result["open"] is True
+
+
+def test_clicking_other_buttons_cancels_an_open_edit():
+    statements = (
+        js_page()
+        + "function evt(closestMap) {\n"
+        + "  return {target: {closest: function (sel) {\n"
+        + "    return closestMap[sel] || null;\n"
+        + "  }}};\n"
+        + "}\n"
+        + "function clickClosest(sel) {\n"
+        + "  state.editingId = 'loc-1';\n"
+        + "  onAnyClick(evt(sel));\n"
+        + "  return state.editingId;\n"
+        + "}\n"
+        + "console.log(JSON.stringify({\n"
+        + "  outside: clickClosest({button: {}}),\n"
+        + "  ownRow: clickClosest({'button': {}, 'tr.editing': {}}),\n"
+        + "  menuBtn: clickClosest({\n"
+        + "    button: {}, '.row-menu-button': {}}),\n"
+        + "  menu: clickClosest({'button': {}, '.row-menu': {}})}));"
+    )
+    result = run_app_js(statements)
+    assert result == {
+        "outside": None,
+        "ownRow": "loc-1",
+        "menuBtn": "loc-1",
+        "menu": "loc-1",
+    }
+
+
 def test_render_devices_picks_the_first_device_until_chosen():
     # Clear (and every device-scoped button) stays disabled without a
     # selection, so loading the list picks the first device by default.
@@ -358,7 +467,10 @@ def js_page(overrides=""):
     return (
         "function el(extra) {\n"
         "  const e = Object.assign({textContent: '', value: '',\n"
-        "      className: '', dataset: {}, childNodes: [],\n"
+        "      className: '', dataset: {}, childNodes: [], style: {},\n"
+        "      getBoundingClientRect: function () {\n"
+        "        return {left: 0, top: 0, right: 120, bottom: 24};\n"
+        "      },\n"
         "      classList: {add: function () {}, remove: function () {},\n"
         "        toggle: function () {}},\n"
         "      addEventListener: function () {}, setAttribute: function () {},\n"

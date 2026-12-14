@@ -88,10 +88,31 @@ def test_remove_persists(tmp_path):
     path = tmp_path / "locations.json"
     store = LocationStore(path)
     record = store.add("Tokyo", 35.6762, 139.6503)
-
     store.remove(record["id"])
 
     assert LocationStore(path).list() == []
+
+
+def test_update_renames_and_moves_but_keeps_the_id(tmp_path):
+    store = LocationStore(tmp_path / "locations.json")
+    record = store.add("Tokyo", 35.6762, 139.6503)
+
+    updated = store.update(record["id"], "  Osaka  ", 34.6812, 135.5674)
+
+    assert updated["id"] == record["id"]
+    assert updated["name"] == "Osaka"
+    assert updated["latitude"] == 34.6812
+    assert store.list()[0]["name"] == "Osaka"
+
+
+def test_update_rejects_unknown_id_and_blank_name(tmp_path):
+    store = LocationStore(tmp_path / "locations.json")
+    record = store.add("Tokyo", 35.6762, 139.6503)
+
+    with pytest.raises(StoreError, match="not found"):
+        store.update("no-such-id", "Osaka", 34.68, 135.57)
+    with pytest.raises(StoreError, match="[Nn]ame"):
+        store.update(record["id"], "  ", 34.68, 135.57)
 
 
 @pytest.mark.parametrize(

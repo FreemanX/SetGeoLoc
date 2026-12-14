@@ -81,6 +81,21 @@ class LocationStore:
                 raise StoreError(f"Location {location_id!r} not found.")
             self._save(remaining)
 
+    def update(self, location_id, name, latitude, longitude):
+        """Rename or move a saved location; return the stored record."""
+        _validate(name, latitude, longitude)
+        with self._lock:
+            records = self._load()
+            for record in records:
+                if record["id"] == location_id:
+                    record["name"] = name.strip()
+                    record["latitude"] = float(latitude)
+                    record["longitude"] = float(longitude)
+                    updated = dict(record)
+                    self._save(records)
+                    return updated
+            raise StoreError(f"Location {location_id!r} not found.")
+
     def change_token(self):
         """A value that changes whenever the file content changes.
 

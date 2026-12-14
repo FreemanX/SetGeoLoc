@@ -116,6 +116,15 @@ class Api:
         except Exception as exc:
             return _fail(exc)
 
+    def update_location(self, location_id, name, latitude, longitude):
+        try:
+            lat = _to_float(latitude, "Latitude")
+            lon = _to_float(longitude, "Longitude")
+            record = self._store.update(location_id, name, lat, lon)
+            return _ok(self._with_local_time(record))
+        except Exception as exc:
+            return _fail(exc)
+
     def open_log_window(self):
         """Open the full log in a second window with selectable text."""
         try:

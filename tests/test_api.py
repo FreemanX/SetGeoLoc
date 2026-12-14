@@ -118,6 +118,32 @@ def test_remove_unknown_location_fails(tmp_path):
     assert "not found" in result["error"]
 
 
+def test_update_location_renames_and_moves(tmp_path):
+    api = make_api(tmp_path)
+    location_id = api.add_location("Tokyo", "35.6762", "139.6503")["data"]["id"]
+
+    result = api.update_location(location_id, "  Osaka  ", "34.6812", "135.5674")
+
+    assert result["ok"] is True
+    assert result["data"]["name"] == "Osaka"
+    assert result["data"]["latitude"] == 34.6812
+    assert result["data"]["timezone"] == "Asia/Tokyo"
+    assert api.list_locations()["data"][0]["name"] == "Osaka"
+
+
+def test_update_location_reports_bad_input(tmp_path):
+    api = make_api(tmp_path)
+    location_id = api.add_location("Tokyo", "35.6762", "139.6503")["data"]["id"]
+
+    bad = api.update_location(location_id, "Osaka", "91", "135.5674")
+    missing = api.update_location("no-such-id", "Osaka", "34.68", "135.57")
+
+    assert bad["ok"] is False
+    assert "Latitude" in bad["error"]
+    assert missing["ok"] is False
+    assert "not found" in missing["error"]
+
+
 def test_set_location_runs_devicectl_and_reports_success(tmp_path):
     runner = FakeRunner()
     api = make_api(tmp_path, runner=runner)
