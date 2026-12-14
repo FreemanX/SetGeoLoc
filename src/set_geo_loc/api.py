@@ -117,6 +117,9 @@ class Api:
     def set_location(self, udid, location_id):
         try:
             record = self._find_location(location_id)
+            # An active movement run would overwrite the applied location;
+            # stop it fully before sending the new one.
+            self._city_run.stop()
             devicectl.set_location(
                 udid, record["latitude"], record["longitude"], runner=self._runner
             )
@@ -172,9 +175,6 @@ class Api:
             text = query.strip() if isinstance(query, str) else ""
             if not text:
                 return _fail("Enter a place to search for.")
-            # A running movement simulation would fight the point the user
-            # is about to pick; stop it as the search begins.
-            self._city_run.stop()
             params = urllib.parse.urlencode(
                 {"q": text, "format": "json", "limit": NOMINATIM_LIMIT}
             )

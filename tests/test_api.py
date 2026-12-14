@@ -458,7 +458,9 @@ def test_start_city_run_passes_parsed_values_to_the_player(tmp_path):
     result = api.start_city_run(UDID, "12.5")
 
     assert result["ok"] is True
-    assert city_run.calls == [("start", UDID, 35.6762, 139.6503, 12.5)]
+    assert [c for c in city_run.calls if c[0] == "start"] == [
+        ("start", UDID, 35.6762, 139.6503, 12.5)
+    ]
     assert result["data"]["running"] is True
 
 
@@ -472,10 +474,10 @@ def test_start_city_run_rejects_speed_out_of_range(tmp_path):
         assert result["ok"] is False, bad
         assert "Speed" in result["error"], bad
 
-    assert city_run.calls == []
+    assert [c for c in city_run.calls if c[0] == "start"] == []
 
 
-def test_search_and_set_coordinates_stop_an_active_movement_run(tmp_path):
+def test_set_coordinates_stops_an_active_movement_run(tmp_path):
     city_run = FakeCityRun()
 
     def offline(url, headers):
@@ -484,9 +486,19 @@ def test_search_and_set_coordinates_stop_an_active_movement_run(tmp_path):
     api = make_api(tmp_path, city_run=city_run, fetch_json=offline)
     api.set_coordinates("udid-1", 35.0, 139.0)
     assert city_run.calls == [("stop",)]
+    # Searching only moves the map; the run keeps going.
     result = api.search_places("tokyo")
     assert result["ok"] is False
-    assert city_run.calls == [("stop",), ("stop",)]
+    assert city_run.calls == [("stop",)]
+
+
+def test_set_location_stops_an_active_movement_run(tmp_path):
+    city_run = FakeCityRun()
+    api = make_api(tmp_path, city_run=city_run)
+    location_id = api.add_location("spot", "35.0", "139.0")["data"]["id"]
+    result = api.set_location(UDID, location_id)
+    assert result["ok"] is True
+    assert city_run.calls == [("stop",)]
 
 
 def test_clear_stops_an_active_movement_run_first(tmp_path):
@@ -522,9 +534,9 @@ def test_clear_location_forgets_the_last_applied_position(tmp_path):
     result = api.start_city_run(UDID, "10")
     assert result["ok"] is False
     assert "Set a location first" in result["error"]
-    # The clear above stopped the idle player once; the failed start
-    # must not add anything.
-    assert city_run.calls == [("stop",)]
+    # The setup apply and the clear each stop the idle player once; the
+    # failed start must not add anything.
+    assert city_run.calls == [("stop",), ("stop",)]
 
 
 def test_stop_city_run_stops_the_player_and_returns_its_status(tmp_path):
@@ -612,7 +624,7 @@ def test_start_city_run_accepts_speed_at_the_range_boundaries(tmp_path):
         result = api.start_city_run(UDID, edge)
         assert result["ok"] is True, edge
 
-    assert city_run.calls == [
+    assert [c for c in city_run.calls if c[0] == "start"] == [
         ("start", UDID, 35.0, 139.0, 0.5),
         ("start", UDID, 35.0, 139.0, 40.0),
     ]

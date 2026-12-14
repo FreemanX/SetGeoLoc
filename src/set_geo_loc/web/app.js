@@ -450,6 +450,7 @@ function drawSearchMarker(result) {
 // passes null because the point is already under the cursor.
 
 function pinSearchResult(result, zoom) {
+  cancelDeviceFollow();
   state.searchPin = result;
   drawSearchMarker(result);
   if (zoom != null) map.setView([result.latitude, result.longitude], zoom);
@@ -513,6 +514,7 @@ function goTo() {
         fmtCoord(target.longitude) + ' to ' + device.name + '.',
         'success'
       );
+      map.setView([target.latitude, target.longitude], DEVICE_ZOOM);
       return refreshDevicePosition();
     });
   });
@@ -591,6 +593,7 @@ function applyLocation(location) {
         fmtCoord(location.longitude) + ' to ' + device.name + '.',
         'success'
       );
+      map.setView([location.latitude, location.longitude], DEVICE_ZOOM);
       return reloadLocations().then(refreshDevicePosition);
     });
   });
@@ -757,6 +760,9 @@ function fitToMarkers() {
 
 function focusLocation(location) {
   if (!map) return;
+  // A manual jump ends follow mode for this view; the locate button
+  // re-arms it.
+  cancelDeviceFollow();
   const points = [[location.latitude, location.longitude]];
   if (state.devicePosition) {
     points.push([
@@ -818,6 +824,7 @@ function onLocateClick() {
   const position = state.devicePosition;
   if (position) {
     map.setView([position.latitude, position.longitude], DEVICE_ZOOM);
+    followDevice = true;
     return;
   }
   resetMapView();
