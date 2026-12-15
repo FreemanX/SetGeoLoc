@@ -1,6 +1,6 @@
 [project]
 name = "set-geo-loc"
-version = "0.1.0"
+version = "0.2.0"
 description = "Set and clear the simulated GPS location of a connected iPhone via devicectl, with a library of named saved locations"
 readme = "README.md"
 license = "MIT"
