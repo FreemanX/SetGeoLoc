@@ -87,6 +87,13 @@ GPX_NAMESPACE = "http://www.topografix.com/GPX/1/1"
 GPX_CREATOR = "set-geo-loc"
 GPX_POINT_TAGS = ("trkpt", "rtept", "wpt")
 
+# --- backend event push -------------------------------------------------
+
+# With a window attached, run status and store changes are pushed to the
+# frontend as they happen; without one, the frontend polls instead.
+# The store watcher checks the file token this often.
+STORE_WATCH_SECONDS = 2.0
+
 
 def _urllib_fetch_json(url, headers):
     """Default HTTP seam: GET url with headers, parse the JSON body."""
@@ -99,7 +106,8 @@ class Api:
     """Methods exposed to the frontend as ``pywebview.api.<method>(...)``."""
 
     def __init__(self, runner=None, store_path=None, tz_lookup=None, now=None,
-                 movement_simulation=None, fetch_json=None, opener=None):
+                 movement_simulation=None, fetch_json=None, opener=None,
+                 emit_event=None):
         self._runner = runner
         self._store = LocationStore(store_path) if store_path else LocationStore()
         self._tz_lookup = tz_lookup or timezones.timezone_name
@@ -122,6 +130,13 @@ class Api:
         # OSRM-compatible server. Read per request, so a change applies
         # from the next planned leg on.
         self._routing_url = routing.OSRM_BASE_URL
+        # Event push: attach_window(window) pushes to the live page; the
+        # emit_event seam (tests) collects events instead. Neither is
+        # required: without one, the frontend falls back to polling.
+        self._emit_event = emit_event
+        self._window = None
+        self._store_watcher = None
+        self._store_watcher_stop = None
         self._movement_simulation = movement_simulation if movement_simulation is not None else MovementSimulation(
             set_position=self._set_simulated_position,
             plan_leg=lambda lat, lon, rng, speed: routing.plan_leg(
@@ -132,6 +147,8 @@ class Api:
                 lat, lon, dlat, dlon, self._fetch_json,
                 base_url=self._routing_url
             ),
+            cancel_position=devicectl.cancel_active,
+            on_status=self._emit_movement_status,
         )
 
     def list_devices(self):
@@ -139,6 +156,103 @@ class Api:
             return _ok(devicectl.list_devices(runner=self._runner))
         except Exception as exc:
             return _fail(exc)
+
+    def check_environment(self):
+        """Report whether xcrun can reach devicectl, with a hint if not.
+
+        push_enabled tells the frontend that the backend pushes events
+        (movement_status, locations_changed) to the attached window, so
+        it can stop its polling fallback.
+        """
+        try:
+            available, message = devicectl.check_available(runner=self._runner)
+            return _ok({
+                "available": bool(available),
+                "message": message,
+                "push_enabled": bool(
+                    self._window is not None or self._emit_event is not None
+                ),
+            })
+        except Exception as exc:
+            return _fail(exc)
+
+    def attach_window(self, window):
+        """Push backend events to the given pywebview window.
+
+        Also starts the daemon thread that watches the store file for
+        changes made outside the app. The app attaches the window once;
+        detach_window stops the push and the watcher.
+        """
+        self._window = window
+        self._store_watcher_stop = threading.Event()
+        self._store_watcher = threading.Thread(
+            target=self._watch_store, name="store-watcher", daemon=True,
+        )
+        self._store_watcher.start()
+
+    def detach_window(self):
+        """Stop pushing events; safe to call with no window attached."""
+        stop = self._store_watcher_stop
+        watcher = self._store_watcher
+        self._window = None
+        self._store_watcher = None
+        if stop is not None:
+            stop.set()
+        if watcher is not None:
+            # The watcher waits on the stop event, so it exits as soon
+            # as it is signalled; the join only bounds the wait.
+            watcher.join(timeout=STORE_WATCH_SECONDS + 1.0)
+
+    def _watch_store(self):
+        """Emit "locations_changed" when the store file changes on disk.
+
+        The first pass records the baseline token; every later pass
+        compares against it. A read error skips the pass without
+        updating the token, so the change is still caught next time.
+        """
+        token = None
+        while not self._store_watcher_stop.is_set():
+            try:
+                current = self._store.change_token()
+            except Exception:
+                _LOGGER.warning("store change token check failed", exc_info=True)
+                current = None
+            if current is not None:
+                if token is not None and current != token:
+                    self._emit("locations_changed", {})
+                token = current
+            if self._store_watcher_stop.wait(STORE_WATCH_SECONDS):
+                break
+
+    def _emit(self, name, payload):
+        """Hand one event to the attached window, or to the test seam.
+
+        The default emitter evaluates a script in the page. A window
+        that is closing or unloaded raises, which is ignored: the event
+        is best effort and the frontend polls as a fallback.
+        """
+        if self._emit_event is not None:
+            try:
+                self._emit_event(name, payload)
+            except Exception:
+                _LOGGER.warning("event emit failed: %s", name, exc_info=True)
+            return
+        window = self._window
+        if window is None:
+            return
+        script = (
+            "window.__onBackendEvent && window.__onBackendEvent("
+            f"{json.dumps(name)}, {json.dumps(payload)})"
+        )
+        try:
+            window.evaluate_js(script)
+        except Exception:
+            # The window is closing or the page is unloaded: drop it.
+            pass
+
+    def _emit_movement_status(self):
+        """MovementSimulation on_status: push the live run status."""
+        self._emit("movement_status", self._movement_simulation.status())
 
     def list_locations(self):
         try:

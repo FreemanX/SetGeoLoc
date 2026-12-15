@@ -11,6 +11,7 @@ import time
 
 import pytest
 
+from set_geo_loc.devicectl import DeviceCtlError
 from set_geo_loc.movement import MovementSimulation, PAUSE_POLL_SECONDS, STEP_SECONDS
 
 
@@ -1138,3 +1139,192 @@ def test_gpx_route_loops_back_to_the_first_point():
     )
     assert positions[9][1] == pytest.approx(139.0, abs=1e-9)
     assert player.status()["error"] is None
+
+
+# --- stop with cancellation: request_stop unblocks an in-flight push ---
+
+def test_request_stop_cancels_an_in_flight_devicectl_call():
+    # The api wires cancel_position to devicectl.cancel_active; a stop
+    # request must call it so an in-flight subprocess dies right away
+    # instead of the stop waiting out the join timeout.
+    cancelled = []
+    setter = RecordingSetter()
+    player = MovementSimulation(
+        set_position=setter,
+        rng=random.Random(1),
+        sleep=lambda seconds: None,
+        clock=lambda: 0.0,
+        cancel_position=lambda: cancelled.append(True),
+    )
+    player.start("UDID", 35.0, 139.0, 10.0)
+    wait_for_call(setter, "UDID")
+    player.request_stop()
+    wait_until_stopped(player)
+    assert cancelled == [True]
+
+
+def test_a_cancelled_position_push_stops_the_run_cleanly():
+    # A push cancelled by the stop path ("devicectl cancelled") ends the
+    # run without recording an error: the user asked for the stop.
+    entered = threading.Event()
+    release = threading.Event()
+
+    def setter(udid, latitude, longitude):
+        entered.set()
+        release.wait(5.0)
+        raise DeviceCtlError("devicectl cancelled")
+
+    player = MovementSimulation(
+        set_position=setter,
+        rng=random.Random(1),
+        sleep=lambda seconds: None,
+        clock=lambda: 0.0,
+    )
+    player.start("UDID", 35.0, 139.0, 10.0)
+    assert entered.wait(5.0), "the first push never reached the setter"
+    player.request_stop()
+    release.set()
+    wait_until_stopped(player)
+    status = player.status()
+    assert status["running"] is False
+    assert status["error"] is None
+
+
+# --- status listener: the api pushes status changes to the frontend -----
+
+def test_on_status_fires_after_position_pushes():
+    # The listener fires once per pushed position: without it the pushed
+    # UI would only update on the next poll tick.
+    notes = []
+    setter = RecordingSetter()
+    gate = GatedSleep()
+    player = MovementSimulation(
+        set_position=setter,
+        rng=random.Random(1),
+        sleep=gate,
+        clock=lambda: 0.0,
+        on_status=lambda: notes.append(len(setter.calls)),
+    )
+
+    player.start("UDID", 35.0, 139.0, 36.0)
+    assert gate.entered.wait(timeout=2.0)
+    # The first push happens before the first step sleep, so the
+    # listener has already fired for exactly that one position.
+    assert notes == [1]
+
+    gate.release.set()
+    wait_for(lambda: gate.step_sleeps >= 2)
+    assert notes[-1] >= 2  # a later push notified again
+
+    player.request_stop()
+    gate.release.set()
+    wait_until_stopped(player)
+
+
+def test_on_status_fires_when_pause_resume_and_speed_change():
+    # pause/resume only notify when the state actually changed: a second
+    # pause or resume must not spam the frontend.
+    notes = []
+    gate = GatedSleep()
+    player = MovementSimulation(
+        set_position=RecordingSetter(),
+        rng=random.Random(1),
+        sleep=gate,
+        clock=FakeClock(),
+        on_status=lambda: notes.append(player.status()["paused"]),
+    )
+
+    player.start("UDID", 35.0, 139.0, 36.0)
+    assert gate.entered.wait(timeout=2.0)
+    notes.clear()
+
+    player.pause()
+    player.pause()  # already paused: no second notification
+    player.resume()
+    player.resume()  # not paused: no notification
+    player.set_speed(18.0)
+    assert notes == [True, False, False]
+
+    gate.release.set()
+    player.request_stop()
+    wait_until_stopped(player)
+
+
+def test_on_status_fires_for_destination_loop_and_motion_toggles():
+    # Every live toggle endpoint notifies so the pushed UI matches the
+    # state the next status() call reports.
+    notes = []
+    gate = GatedSleep()
+    player = MovementSimulation(
+        set_position=RecordingSetter(),
+        rng=random.Random(1),
+        sleep=gate,
+        clock=lambda: 0.0,
+        plan_leg=lambda lat, lon, rng, speed: [(lat, lon), (lat + 0.002, lon)],
+        on_status=lambda: notes.append(True),
+    )
+
+    player.start("UDID", 35.0, 139.0, 36.0)
+    assert gate.entered.wait(timeout=2.0)
+    notes.clear()
+
+    player.set_destination((35.05, 139.05))
+    player.set_loop(True)
+    player.set_natural_motion(True)
+    player.set_stationary_drift(True)
+    player.set_stationary_drift(False)
+    player.replan()
+    assert len(notes) == 6
+
+    gate.release.set()
+    player.request_stop()
+    wait_until_stopped(player)
+
+
+def test_on_status_fires_when_the_run_finishes():
+    # The finish notification carries the stopped status: the frontend
+    # resets the run UI from it instead of waiting for a poll.
+    snapshots = []
+    stopper = StopAfter(3)
+    player = MovementSimulation(
+        set_position=RecordingSetter(),
+        rng=random.Random(1),
+        sleep=stopper,
+        clock=lambda: 0.0,
+        on_status=lambda: snapshots.append(player.status()["running"]),
+    )
+    stopper.player = player
+
+    player.start("UDID", 35.0, 139.0, 36.0)
+    wait_until_stopped(player)
+    # The finish notification can still be in flight when the run flag
+    # flips: wait for the last snapshot to report stopped.
+    wait_for(lambda: snapshots and snapshots[-1] is False)
+    # The pushes before the finish reported a running run.
+    assert any(snapshots[:-1])
+
+
+def test_a_raising_status_listener_never_crashes_the_run():
+    # A broken listener must not take the simulation thread down: the
+    # run keeps stepping and ends without an error.
+    def broken():
+        raise RuntimeError("listener boom")
+
+    setter = RecordingSetter()
+    stopper = StopAfter(3)
+    player = MovementSimulation(
+        set_position=setter,
+        rng=random.Random(1),
+        sleep=stopper,
+        clock=lambda: 0.0,
+        on_status=broken,
+    )
+    stopper.player = player
+
+    player.start("UDID", 35.0, 139.0, 36.0)
+    wait_until_stopped(player)
+
+    status = player.status()
+    assert status["running"] is False
+    assert status["error"] is None
+    assert len(setter.calls) == 4  # the start position plus three steps

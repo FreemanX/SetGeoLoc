@@ -223,6 +223,16 @@ def test_logo_button_is_wired_to_the_log_window():
     assert 'id="open-log"' in html
 
 
+def test_app_js_checks_the_environment_on_init():
+    js = (WEB_DIR / "app.js").read_text(encoding="utf-8")
+    assert "function checkEnvironment" in js
+    # The check tolerates an api bridge without check_environment (the
+    # minimal node harness and older backends).
+    assert "typeof window.pywebview.api.check_environment !== 'function'" in js
+    wiring = js[js.index("function init()") :]
+    assert "checkEnvironment()" in wiring
+
+
 def test_log_page_has_no_copy_button():
     # The log window copies through native selection and Cmd-C, not a
     # button: the pasteboard helper was removed on request.
@@ -878,6 +888,102 @@ def test_poll_follows_the_dot_until_a_drag_or_the_stop():
     assert result["afterDrag"] == [[35.0, 139.0]]
     # The stop poll re-centers once, then follow mode is off.
     assert result["followAfterStop"] is False
+
+
+# --- backend event push -------------------------------------------------
+#
+# The backend pushes movement_status and locations_changed to the page;
+# the polling intervals above stay as the fallback for pages without a
+# push (and for the node harness, which drives the functions directly).
+
+def test_the_frontend_receives_pushed_backend_events():
+    # The page must accept pushed events through __onBackendEvent and
+    # retire its polling fallback once check_environment reports
+    # push_enabled; a dropped wiring here would silently keep polling
+    # or, worse, drop events entirely.
+    js = (WEB_DIR / "app.js").read_text(encoding="utf-8")
+    assert "window.__onBackendEvent = function (name, payload)" in js
+    assert "applyMovementSimulationStatus(result.data)" in js
+    assert "applyMovementSimulationStatus(payload)" in js
+    assert "clearInterval(movementPollTimer)" in js
+    assert "clearInterval(storeWatchTimer)" in js
+    assert "result.data.push_enabled" in js
+
+
+def test_a_pushed_movement_status_updates_the_device_ui():
+    statements = (
+        js_page("'movement-status': el()")
+        + DEVICE_MARKER_STUBS
+        + "state.movementRunning = true;\n"
+        + "window.__onBackendEvent('movement_status', {\n"
+        + "  running: true, start: {lat: 35.0, lon: 139.0},\n"
+        + "  current: {lat: 35.001, lon: 139.001},\n"
+        + "  distance_m: 132, elapsed_s: 12, speed_kmh: 10,\n"
+        + "  following_roads: true, error: null,\n"
+        + "  planned_path: [], destination: null, paused: false});\n"
+        + "console.log(JSON.stringify({\n"
+        + "  devicePosition: state.devicePosition,\n"
+        + "  statusLine: byId('movement-status').textContent}));"
+    )
+    result = run_app_js(statements)
+    assert result["devicePosition"] == {"latitude": 35.001, "longitude": 139.001}
+    # The status line names the movement mode, as a polled update would.
+    assert "following roads" in result["statusLine"]
+
+
+def test_a_pushed_status_is_ignored_while_a_call_is_in_flight():
+    # A late event must not fight the backend call that caused it: while
+    # a call is in flight the pushed status is dropped.
+    statements = (
+        js_page("'movement-status': el()")
+        + DEVICE_MARKER_STUBS
+        + "state.movementRunning = true;\n"
+        + "state.busy = true;\n"
+        + "window.__onBackendEvent('movement_status', {\n"
+        + "  running: true, current: {lat: 35.001, lon: 139.001},\n"
+        + "  distance_m: 132, elapsed_s: 12, speed_kmh: 10,\n"
+        + "  following_roads: true, error: null,\n"
+        + "  planned_path: [], destination: null, paused: false});\n"
+        + "console.log(JSON.stringify({\n"
+        + "  devicePosition: state.devicePosition,\n"
+        + "  statusLine: byId('movement-status').textContent}));"
+    )
+    result = run_app_js(statements)
+    assert result["devicePosition"] is None
+    assert result["statusLine"] == ""
+
+
+def test_a_pushed_store_change_reloads_only_when_idle():
+    # An external store edit reloads the table when the page is idle,
+    # but never while a call is in flight or a row is being edited.
+    statements = (
+        js_page()
+        + "const calls = [];\n"
+        + "window.pywebview = {api: {\n"
+        + "  list_locations: function () {\n"
+        + "    calls.push('list_locations');\n"
+        + "    return Promise.resolve({ok: true, data: []});\n"
+        + "  }}};\n"
+        + "window.__onBackendEvent('locations_changed', {});\n"
+        + "setTimeout(function () {\n"
+        + "  const idleCalls = calls.slice();\n"
+        + "  state.busy = true;\n"
+        + "  window.__onBackendEvent('locations_changed', {});\n"
+        + "  state.busy = false;\n"
+        + "  state.editingId = 'loc-1';\n"
+        + "  window.__onBackendEvent('locations_changed', {});\n"
+        + "  state.editingId = null;\n"
+        + "  setTimeout(function () {\n"
+        + "    console.log(JSON.stringify({\n"
+        + "      idleCalls: idleCalls,\n"
+        + "      totalCalls: calls.length}));\n"
+        + "  }, 0);\n"
+        + "}, 0);"
+    )
+    result = run_app_js(statements)
+    assert result["idleCalls"] == ["list_locations"]
+    # Busy or mid-edit: the push must not yank the table under the user.
+    assert result["totalCalls"] == 1
 
 
 # A <select> stub for the search-results dropdown: children are real

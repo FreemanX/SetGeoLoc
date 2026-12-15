@@ -2,8 +2,10 @@
 
 import random
 import subprocess
+import time
 from datetime import datetime, timezone
 
+from set_geo_loc import devicectl
 from set_geo_loc.api import Api
 from set_geo_loc.movement import MovementSimulation
 
@@ -29,7 +31,7 @@ class FakeRunner:
 
 
 def make_api(tmp_path, runner=None, tz_lookup=None, movement_simulation=None,
-             fetch_json=None, opener=None):
+             fetch_json=None, opener=None, emit_event=None):
     return Api(
         runner=runner or FakeRunner(),
         store_path=tmp_path / "locations.json",
@@ -38,6 +40,7 @@ def make_api(tmp_path, runner=None, tz_lookup=None, movement_simulation=None,
         movement_simulation=movement_simulation,
         fetch_json=fetch_json,
         opener=opener,
+        emit_event=emit_event,
     )
 
 
@@ -1226,3 +1229,161 @@ def test_live_movement_simulation_settings_endpoints(tmp_path):
         ("set_natural_motion", True),
         ("set_stationary_drift", True),
     ]
+
+
+# --- startup environment check -----------------------------------------
+
+def test_check_environment_reports_available(tmp_path):
+    api = make_api(tmp_path)
+
+    result = api.check_environment()
+
+    assert result == {"ok": True, "data": {
+        "available": True, "message": None, "push_enabled": False,
+    }}
+
+
+def test_check_environment_reports_a_missing_devicectl_with_a_hint(tmp_path):
+    runner = FakeRunner(
+        returncode=1,
+        stderr="xcode-select: error: unable to find utility devicectl",
+    )
+    api = make_api(tmp_path, runner=runner)
+
+    result = api.check_environment()
+
+    assert result["ok"] is True
+    assert result["data"]["available"] is False
+    assert "xcode-select --install" in result["data"]["message"]
+
+
+def test_default_movement_simulation_cancels_in_flight_calls_on_stop(tmp_path):
+    # The default player must wire devicectl.cancel_active so a stop
+    # unblocks an in-flight devicectl call right away instead of hitting
+    # the join timeout.
+    api = Api(runner=FakeRunner(), store_path=tmp_path / "locations.json")
+
+    assert api._movement_simulation._cancel_position is devicectl.cancel_active
+
+
+# --- backend event push -------------------------------------------------
+
+class FakeWindow:
+    """Records the scripts the backend evaluates in the page."""
+
+    def __init__(self):
+        self.scripts = []
+
+    def evaluate_js(self, script):
+        self.scripts.append(script)
+
+
+def test_check_environment_reports_push_enabled_with_an_emit_seam(tmp_path):
+    api = make_api(tmp_path, emit_event=lambda name, payload: None)
+
+    result = api.check_environment()
+
+    assert result["data"]["push_enabled"] is True
+
+
+def test_a_running_simulation_pushes_movement_status_events(tmp_path, monkeypatch):
+    # The default player is wired to the emit seam: its status changes
+    # must reach the seam as movement_status events. Shorten the real
+    # step sleep so the test does not sleep real seconds.
+    monkeypatch.setattr("set_geo_loc.movement.STEP_SECONDS", 0.05)
+    events = []
+    osrm_route = {
+        "routes": [
+            {"geometry": {"coordinates": [[139.0, 35.0], [139.001, 35.0005]]}}
+        ]
+    }
+    api = make_api(
+        tmp_path,
+        fetch_json=FakeFetch(payload=osrm_route),
+        emit_event=lambda name, payload: events.append((name, payload)),
+    )  # movement_simulation=None -> default player
+    set_a_location(api)
+
+    started = api.start_movement_simulation(UDID, "10")
+    assert started["ok"] is True
+    try:
+        deadline = time.monotonic() + 5.0
+        event = None
+        while event is None:
+            for name, payload in events:
+                if name == "movement_status" and payload["running"]:
+                    event = payload
+                    break
+            if event is None:
+                if time.monotonic() > deadline:
+                    raise AssertionError(
+                        "no running movement_status event within the timeout"
+                    )
+                time.sleep(0.01)
+        # The first event carries the run the test just started.
+        assert event["start"] == {"lat": 35.0, "lon": 139.0}
+        assert event["current"] == {"lat": 35.0, "lon": 139.0}
+        assert event["speed_kmh"] == 10.0
+    finally:
+        api.stop_movement_simulation()
+
+
+def test_an_attached_window_receives_pushed_scripts(tmp_path, monkeypatch):
+    # With a window attached, events go to window.evaluate_js as a
+    # __onBackendEvent script: the page receives them without polling.
+    monkeypatch.setattr("set_geo_loc.movement.STEP_SECONDS", 0.05)
+    monkeypatch.setattr("set_geo_loc.api.STORE_WATCH_SECONDS", 0.05)
+    window = FakeWindow()
+    osrm_route = {
+        "routes": [
+            {"geometry": {"coordinates": [[139.0, 35.0], [139.001, 35.0005]]}}
+        ]
+    }
+    api = make_api(tmp_path, fetch_json=FakeFetch(payload=osrm_route))
+    api.attach_window(window)
+    try:
+        assert api.check_environment()["data"]["push_enabled"] is True
+        set_a_location(api)
+        started = api.start_movement_simulation(UDID, "10")
+        assert started["ok"] is True
+        deadline = time.monotonic() + 5.0
+        while not any("movement_status" in s for s in window.scripts):
+            if time.monotonic() > deadline:
+                raise AssertionError("no movement_status script reached the window")
+            time.sleep(0.01)
+    finally:
+        api.stop_movement_simulation()
+        api.detach_window()
+
+    script = next(s for s in window.scripts if "movement_status" in s)
+    assert script.startswith("window.__onBackendEvent && window.__onBackendEvent(")
+    assert '"movement_status"' in script
+    assert '"running": true' in script
+
+
+def test_the_store_watcher_pushes_locations_changed(tmp_path, monkeypatch):
+    # An edit of the store file must reach the page without a frontend
+    # poll; shortening the watch interval keeps the test fast.
+    monkeypatch.setattr("set_geo_loc.api.STORE_WATCH_SECONDS", 0.05)
+    window = FakeWindow()
+    api = make_api(tmp_path)
+    api.attach_window(window)
+    watcher = api._store_watcher
+    try:
+        # Keep changing the store until the watcher reports a change:
+        # whenever the watcher records its baseline token, a later pass
+        # sees a different one and pushes the event.
+        deadline = time.monotonic() + 5.0
+        changed = False
+        spot = 0
+        while time.monotonic() < deadline and not changed:
+            api.add_location(f"spot-{spot}", "35.0", "139.0")
+            spot += 1
+            time.sleep(0.02)
+            changed = any("locations_changed" in s for s in window.scripts)
+        assert changed, "the store watcher never pushed locations_changed"
+    finally:
+        api.detach_window()
+
+    assert not watcher.is_alive()
+    assert api.check_environment()["data"]["push_enabled"] is False

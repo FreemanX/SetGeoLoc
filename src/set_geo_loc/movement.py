@@ -19,8 +19,8 @@ approximation degrades near the poles (cos(lat) approaches 0) and over
 transcontinental distances; a movement simulation stays far inside both limits.
 
 The devicectl set callable, the route planner, the random generator,
-the sleep function and the clock are injectable, so tests run
-deterministically, offline and instantly.
+the sleep function, the clock and the status listener are injectable,
+so tests run deterministically, offline and instantly.
 """
 
 import logging
@@ -178,7 +178,8 @@ class MovementSimulation:
     """Plays one movement simulation at a time; start() replaces any active run."""
 
     def __init__(self, set_position, rng=None, sleep=time.sleep, clock=time.monotonic,
-                 join_timeout=JOIN_TIMEOUT_SECONDS, plan_leg=None, plan_dest=None):
+                 join_timeout=JOIN_TIMEOUT_SECONDS, plan_leg=None, plan_dest=None,
+                 cancel_position=None, on_status=None):
         self._set_position = set_position
         self._rng = rng if rng is not None else random.Random()
         self._sleep = sleep
@@ -195,6 +196,14 @@ class MovementSimulation:
         # of (lat, lon) points, or None/empty when planning failed (the
         # leg then moves toward the target in a straight line).
         self._plan_dest = plan_dest
+        # Cancels an in-flight devicectl call when a stop is requested
+        # (the api wires devicectl.cancel_active); None keeps the old
+        # behaviour of waiting out the join timeout.
+        self._cancel_position = cancel_position
+        # Called (with no arguments) whenever the run status may have
+        # changed; the api wires it to push the new status to the
+        # frontend. None keeps the polling-only behaviour.
+        self._on_status = on_status
         self._lock = threading.Lock()
         self._thread = None
         self._stop_flag = None
@@ -327,8 +336,14 @@ class MovementSimulation:
         """Ask the active run to stop; returns without waiting."""
         with self._lock:
             flag = self._stop_flag
-        if flag is not None:
-            flag.set()
+        if flag is None:
+            return
+        flag.set()
+        # Set the flag first so an in-flight push ends as a clean stop,
+        # then cancel the devicectl call so stop() is not stuck waiting
+        # on the command timeout.
+        if self._cancel_position is not None:
+            self._cancel_position()
 
     def stop(self):
         """Stop the active run and wait for its thread to exit."""
@@ -346,17 +361,21 @@ class MovementSimulation:
     def pause(self):
         """Freeze the active run: no movement, elapsed time stops."""
         with self._lock:
-            if self._running and not self._paused:
-                self._paused = True
-                self._pause_started = self._clock()
+            if not (self._running and not self._paused):
+                return
+            self._paused = True
+            self._pause_started = self._clock()
+        self._notify_status()
 
     def resume(self):
         """Continue a paused run; paused time is excluded from elapsed."""
         with self._lock:
-            if self._paused:
-                self._pause_offset += self._clock() - self._pause_started
-                self._paused = False
-                self._pause_started = None
+            if not self._paused:
+                return
+            self._pause_offset += self._clock() - self._pause_started
+            self._paused = False
+            self._pause_started = None
+        self._notify_status()
 
     def set_speed(self, speed_kmh):
         """Change the run speed live; distance and elapsed time continue."""
@@ -366,6 +385,7 @@ class MovementSimulation:
             )
         with self._lock:
             self._speed_kmh = speed_kmh
+        self._notify_status()
 
     def set_destination(self, dest):
         """Set or clear the destination live and replan the active leg."""
@@ -381,6 +401,7 @@ class MovementSimulation:
             self._prefetch_result = None
         if stop_flag is not None:
             self._begin_leg(stop_flag)
+        self._notify_status()
 
     def set_loop(self, loop):
         """Toggle loop-back mode live."""
@@ -388,6 +409,7 @@ class MovementSimulation:
             self._loop = bool(loop)
         with self._prefetch_lock:
             self._prefetch_result = None
+        self._notify_status()
 
     def set_natural_motion(self, enabled):
         """Toggle natural speed variation and turn pauses live."""
@@ -396,6 +418,7 @@ class MovementSimulation:
             if not self._natural_motion:
                 self._skip_steps_remaining = 0
                 self._prev_bearing = None
+        self._notify_status()
 
     def set_stationary_drift(self, enabled):
         """Toggle stationary GPS drift live."""
@@ -414,6 +437,7 @@ class MovementSimulation:
             self._prefetch_result = None
         if not enabled and was_drift and stop_flag is not None:
             self._begin_leg(stop_flag)
+        self._notify_status()
 
     def replan(self):
         """Replan the active leg (e.g. after switching routing server)."""
@@ -427,6 +451,7 @@ class MovementSimulation:
             self._prefetch_result = None
         if stop_flag is not None:
             self._begin_leg(stop_flag)
+        self._notify_status()
 
     def status(self):
         """Snapshot of the run: positions, distance, elapsed time, error."""
@@ -462,6 +487,21 @@ class MovementSimulation:
                 "error": self._error,
             }
 
+    def _notify_status(self):
+        """Tell the status listener that the run status may have changed.
+
+        Runs outside self._lock so the listener can call status() (which
+        takes the lock) without deadlocking, and swallows any listener
+        exception so a broken listener never crashes the simulation
+        thread.
+        """
+        if self._on_status is None:
+            return
+        try:
+            self._on_status()
+        except Exception:
+            _LOGGER.warning("movement status listener failed", exc_info=True)
+
     def _planned_path(self):
         """The planned route still ahead, as [[lat, lon], ...].
 
@@ -496,6 +536,7 @@ class MovementSimulation:
         except Exception as exc:
             self._finish(stop_flag, str(exc))
             return
+        self._notify_status()
         if not stop_flag.is_set():
             self._begin_leg(stop_flag)
         while not stop_flag.is_set():
@@ -526,6 +567,7 @@ class MovementSimulation:
             except Exception as exc:
                 self._finish(stop_flag, str(exc))
                 return
+            self._notify_status()
             if arrived:
                 # The destination position was pushed above; the loop
                 # exits and _finish closes the run cleanly (no error).
@@ -570,8 +612,8 @@ class MovementSimulation:
     def _push(self, stop_flag, udid, latitude, longitude):
         """Send one position, retrying transient connection failures.
 
-        Returns True if the position was pushed, False if stop_flag was
-        already set before pushing.
+        Returns True if the position was pushed, False if the run stopped
+        (before the push, or when the stop path cancelled it).
         """
         for attempt in range(POSITION_PUSH_RETRIES + 1):
             if stop_flag.is_set():
@@ -580,7 +622,11 @@ class MovementSimulation:
                 self._set_position(udid, latitude, longitude)
                 return True
             except DeviceCtlError as exc:
-                if attempt >= POSITION_PUSH_RETRIES or stop_flag.is_set():
+                if stop_flag.is_set():
+                    # The stop path cancelled this push: a clean stop,
+                    # not an error to record.
+                    return False
+                if attempt >= POSITION_PUSH_RETRIES:
                     raise
                 _LOGGER.warning(
                     "position push failed (attempt %d of %d): %s",
@@ -905,3 +951,4 @@ class MovementSimulation:
                 _LOGGER.info("movement simulation stopped")
             self._error = error
             self._ended_at = now
+        self._notify_status()

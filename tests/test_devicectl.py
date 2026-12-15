@@ -2,6 +2,9 @@
 
 import json
 import subprocess
+import sys
+import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -226,6 +229,169 @@ def test_none_runner_falls_back_to_the_default_runner(monkeypatch):
             "--device", "UDID",
         ]
     ]
+
+
+# --- cancellation: the default runner tracks its subprocess -----------
+
+
+def wait_for_active_run(timeout=5.0):
+    """Block until the default runner has registered an active process."""
+    deadline = time.monotonic() + timeout
+    while getattr(devicectl, "_ACTIVE_RUN", None) is None:
+        if time.monotonic() > deadline:
+            raise AssertionError("no active devicectl process was tracked")
+        time.sleep(0.01)
+
+
+def test_cancel_active_terminates_the_in_flight_process():
+    # A sleeping python stands in for a slow devicectl call: cancel_active
+    # must end it right away, and the runner reports the cancel.
+    finished = threading.Event()
+    errors = []
+
+    def run():
+        try:
+            devicectl._run([sys.executable, "-c", "import time; time.sleep(30)"])
+        except devicectl.DeviceCtlError as exc:
+            errors.append(str(exc))
+        except BaseException as exc:  # unexpected path: the test must see it
+            errors.append(repr(exc))
+        finally:
+            finished.set()
+
+    thread = threading.Thread(target=run, daemon=True)
+    thread.start()
+    wait_for_active_run()
+
+    assert devicectl.cancel_active() is True
+    assert finished.wait(5.0), "the cancelled run did not finish"
+    assert errors == ["devicectl cancelled"]
+
+
+def test_cancel_active_without_a_process_is_a_no_op():
+    assert devicectl._ACTIVE_RUN is None
+    assert devicectl.cancel_active() is False
+
+
+def test_run_terminates_the_process_on_timeout(monkeypatch):
+    # The 30-second contract stays: wait with the timeout, then kill the
+    # child instead of leaving it running, and surface the timeout.
+    monkeypatch.setattr(devicectl, "COMMAND_TIMEOUT_SECONDS", 0.3)
+    finished = threading.Event()
+    errors = []
+    captured = {}
+
+    def run():
+        try:
+            devicectl._run_checked(
+                [sys.executable, "-c", "import time; time.sleep(30)"],
+                devicectl._run,
+            )
+        except devicectl.DeviceCtlError as exc:
+            errors.append(str(exc))
+        finally:
+            finished.set()
+
+    thread = threading.Thread(target=run, daemon=True)
+    thread.start()
+    wait_for_active_run()
+    captured["proc"] = devicectl._ACTIVE_RUN.proc
+
+    assert finished.wait(10.0), "the timed-out run did not finish"
+    assert errors and "timed out" in errors[0]
+    assert captured["proc"].poll() is not None  # killed, not left running
+    assert devicectl._ACTIVE_RUN is None
+
+
+# --- friendly_error: plain-English hints for common failures ----------
+
+
+def test_friendly_error_adds_a_hint_for_developer_mode():
+    message = devicectl.friendly_error(
+        "ERROR: Developer Mode is disabled on this device"
+    )
+    assert message.startswith("ERROR: Developer Mode is disabled")
+    assert "Settings" in message
+
+
+def test_friendly_error_adds_a_hint_for_a_locked_device():
+    details = (
+        "ERROR: the device is locked",
+        "ERROR: enter the passcode to unlock",
+        "XPC connection to remoteService was unavailable",
+        "A connection to a remote process could not be established",
+    )
+    for detail in details:
+        message = devicectl.friendly_error(detail)
+        assert message.startswith(detail)
+        assert "unlock" in message.lower()
+
+
+def test_friendly_error_adds_a_hint_for_pairing_problems():
+    message = devicectl.friendly_error("ERROR: device is unpaired")
+    assert message.startswith("ERROR: device is unpaired")
+    assert "Trust" in message
+
+
+def test_friendly_error_adds_a_hint_for_missing_xcode():
+    message = devicectl.friendly_error(
+        "xcode-select: error: unable to find utility devicectl"
+    )
+    assert "unable to find utility" in message
+    assert "xcode-select --install" in message
+
+
+def test_friendly_error_returns_unmatched_detail_unchanged():
+    assert devicectl.friendly_error("ERROR: something else") == "ERROR: something else"
+    assert devicectl.friendly_error("") == ""
+    assert devicectl.friendly_error(None) == ""
+
+
+def test_run_checked_failures_carry_a_friendly_hint():
+    runner = FakeRunner(returncode=1, stderr="ERROR: Developer Mode is disabled")
+
+    with pytest.raises(devicectl.DeviceCtlError) as excinfo:
+        devicectl.list_devices(runner=runner)
+
+    message = str(excinfo.value)
+    assert "Developer Mode is disabled" in message
+    assert "Settings" in message
+
+
+# --- check_available: can xcrun reach devicectl at all? ---------------
+
+
+def test_check_available_is_true_when_xcrun_finds_devicectl():
+    runner = FakeRunner()
+
+    available, message = devicectl.check_available(runner=runner)
+
+    assert available is True
+    assert message is None
+    assert runner.calls == [["xcrun", "--find", "devicectl"]]
+
+
+def test_check_available_reports_a_missing_tool_with_a_hint():
+    runner = FakeRunner(
+        returncode=1,
+        stderr="xcode-select: error: unable to find utility devicectl",
+    )
+
+    available, message = devicectl.check_available(runner=runner)
+
+    assert available is False
+    assert "unable to find utility" in message
+    assert "xcode-select --install" in message
+
+
+def test_check_available_reports_a_runner_crash():
+    def broken(argv):
+        raise OSError("xcrun not found")
+
+    available, message = devicectl.check_available(runner=broken)
+
+    assert available is False
+    assert "could not run devicectl" in message
 
 
 def test_list_devices_handles_null_subobjects():

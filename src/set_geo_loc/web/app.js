@@ -226,6 +226,37 @@ function selectedDevice() {
   });
 }
 
+// Startup probe: can xcrun reach devicectl at all? Guarded so bridges
+// without check_environment (the minimal node harness, older backends)
+// are ignored instead of throwing. The probe also reports whether the
+// backend pushes events, which retires the polling fallback.
+
+// Polling fallback timers: cleared once check_environment reports
+// push_enabled, because the backend then pushes every change itself.
+let movementPollTimer = null;
+let storeWatchTimer = null;
+
+function checkEnvironment() {
+  if (!window.pywebview || !window.pywebview.api ||
+      typeof window.pywebview.api.check_environment !== 'function') {
+    return;
+  }
+  call('check_environment').then(function (result) {
+    if (!result.ok) {
+      setStatus('Environment check failed: ' + result.error, 'error');
+      return;
+    }
+    if (!result.data.available) {
+      setStatus('devicectl is not available: ' +
+        (result.data.message || 'unknown reason'), 'error');
+    }
+    if (result.data.push_enabled) {
+      clearInterval(movementPollTimer);
+      clearInterval(storeWatchTimer);
+    }
+  });
+}
+
 function refreshDevices() {
   setStatus('Looking for devices...', 'info');
   return runBusy(function () {
@@ -1654,33 +1685,56 @@ function syncStoppedMovementSimulation() {
 function pollMovementSimulationStatus() {
   if (!state.movementRunning || state.busy) return;
   call('movement_simulation_status').then(function (result) {
-    if (!result.ok || !state.movementRunning || state.busy) return;
-    updateMovementSimulationLine(result.data);
-    trackDeviceOnStatus(result.data);
-    updatePlannedRoute(result.data);
-    if (result.data.running && result.data.destination === null &&
-        state.runDestination !== null) {
-      resetRunDestinationDisplay();
-    }
-    if (followDevice && result.data.current) {
-      map.panTo([result.data.current.lat, result.data.current.lon]);
-    }
-    if (!result.data.running) {
-      state.movementRunning = false;
-      state.movementPaused = false;
-      byId('movement-pause-button').textContent = 'Pause';
-      clearPlannedRoute();
-      followDevice = false;
-      setDevicePulse(false);
-      updateActionState();
-      if (result.data.error) {
-        setStatus('Movement simulation stopped: ' + result.data.error, 'error');
-      } else {
-        setStatus('Movement simulation ended.', 'info');
-      }
-    }
+    if (!result.ok) return;
+    applyMovementSimulationStatus(result.data);
   });
 }
+
+// One status snapshot applied to the UI: the status line, the device
+// marker and trail, the planned route, the follow-pan and the run-end
+// cleanup. Shared by the polling fallback and the backend event push;
+// ignored while a run is not active or a backend call is in flight, so
+// a late event cannot fight the call that caused it.
+function applyMovementSimulationStatus(data) {
+  if (!data || !state.movementRunning || state.busy) return;
+  updateMovementSimulationLine(data);
+  trackDeviceOnStatus(data);
+  updatePlannedRoute(data);
+  if (data.running && data.destination === null &&
+      state.runDestination !== null) {
+    resetRunDestinationDisplay();
+  }
+  if (followDevice && data.current) {
+    map.panTo([data.current.lat, data.current.lon]);
+  }
+  if (!data.running) {
+    state.movementRunning = false;
+    state.movementPaused = false;
+    byId('movement-pause-button').textContent = 'Pause';
+    clearPlannedRoute();
+    followDevice = false;
+    setDevicePulse(false);
+    updateActionState();
+    if (data.error) {
+      setStatus('Movement simulation stopped: ' + data.error, 'error');
+    } else {
+      setStatus('Movement simulation ended.', 'info');
+    }
+  }
+}
+
+// Backend event push: pywebview evaluates this in the page when the
+// backend has something to report. Without a push (no window attached)
+// the polling intervals keep the UI current instead.
+window.__onBackendEvent = function (name, payload) {
+  if (name === 'movement_status') {
+    applyMovementSimulationStatus(payload);
+  } else if (name === 'locations_changed') {
+    if (!state.busy && state.editingId === null && rowMenu === null) {
+      reloadLocations();
+    }
+  }
+};
 
 function updateMovementSimulationLine(data) {
   const el = byId('movement-status');
@@ -1893,8 +1947,9 @@ function init() {
   });
   updateActionState();
   setInterval(tickClocks, 1000);
-  setInterval(pollMovementSimulationStatus, 1000);
-  setInterval(watchStoreChanges, 2000);
+  movementPollTimer = setInterval(pollMovementSimulationStatus, 1000);
+  storeWatchTimer = setInterval(watchStoreChanges, 2000);
+  checkEnvironment();
   refreshDevices().then(reloadLocations).then(refreshDevicePosition);
 }
 
