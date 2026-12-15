@@ -8,45 +8,61 @@ locations.
 
 ## What it does
 
-- Lists the devices devicectl knows about (physical and simulator); the
-  first is selected by default, so Clear works right after launch.
-  Press Refresh to rescan.
+- Lists the devices devicectl knows about (connected/booted devices
+  first); the first is selected by default, so Clear works right after
+  launch. Press Refresh to rescan. Applied positions are tracked per
+  device during the session.
+- Checks `xcrun devicectl` availability on startup and surfaces plain-English
+  hints on common failures (Developer Mode disabled, locked/untrusted
+  device, missing Xcode).
 - Find a place by name (searched online through Nominatim) or paste
   coordinates; the top result is pinned on the map and the name field is
   prefilled right away (a raw coordinate pin keeps the name field as it
   was), the dropdown switches the pin, and one click adds it.
-  Go stays disabled until the panel holds a point, then sends that
-  point to the device without saving it.
+  Go activates as soon as a point is pinned or valid `lat, lon`
+  coordinates are entered, sending that point to the device without
+  saving it.
   Locations persist in `locations.json` in the project directory (gitignored).
-- Apply a location to the selected device or clear the simulation; every
-  operation reports success or the devicectl error text.
+- Apply a location to the selected device, save the current device
+  position as a new location, or clear the simulation; every operation
+  reports success or the devicectl error text.
 - Operation feedback lands in a log panel beside the app icon: applied and
   sent points include the coordinates they carry, and the panel keeps the
   last few messages while you scroll up through the history. Clicking the
   app icon opens the full log in its own window, where the text is
-  selectable, copyable, colored by level and split into sessions.
+  selectable, copyable, colored by level, split into sessions, themed for
+  dark/light mode, and includes an auto-scroll toggle.
 - Shows each location's timezone (derived offline from the coordinates via
   timezonefinder) and its current local time.
 - Interactive map above the table (Leaflet, bundled locally, no API keys):
-  street and satellite tiles, a marker per saved location with the applied
-  one highlighted, a click on the map pins that point for adding, and
-  Hide map collapses it. A locate button jumps to the device's set
-  location and tracks it, and clicking a table row fits the view to that
-  location and the device point, so the set location never leaves the
-  frame.
-- Click a column header (name, latitude, longitude, timezone) to sort the
-  table; the sort survives reloads.
+  street and satellite tiles, a marker per saved location, an accent dot
+  for the device's set position (pulsing while moving, with a dashed trail
+  and a green planned-route preview ahead), a click on the map pins that
+  point, and Hide map collapses it. A locate button jumps to the device's
+  set location and tracks it, and clicking a table row fits the view to
+  that location and the device point. Sort, map state, tile layer, and
+  simulation preferences persist across restarts.
+- Filter saved locations by name or timezone, or click a column header
+  (name, latitude, longitude, timezone) to sort the table.
 - Row actions sit behind the `...` button on each row: Edit turns the
-  name and coordinates into inputs with Save and Cancel; Remove asks
-  again before deleting.
-- The table refreshes itself within a couple of seconds when
-  `locations.json` changes on disk.
-- Movement simulation: after applying a location, simulate movement
-  from that position at a chosen speed (km/h), following real roads
-  when the routing service is reachable; the status line tracks
-  distance and time. It starts from the location the app last set:
-  devicectl cannot report the device's active position, so set a
-  location first. Both Go buttons stop an active run first.
+  name and coordinates into inputs (`Enter` saves, `Escape` cancels);
+  Remove asks again before deleting.
+- External edits to `locations.json` on disk automatically refresh the
+  table (and backend events push live status/store updates to the UI).
+- Movement simulation: after applying a location, simulate movement from
+  that position at a chosen speed (0.5–40 km/h, adjustable live), with
+  **Pause/Resume** (preserving distance and elapsed time) and **Stop**
+  (which cancels in-flight `devicectl` calls). Follows real roads with
+  background leg pre-fetching and smooth road snap-in when the routing
+  service is reachable.
+- **Advanced settings** (collapsed by default) include toggles with hover
+  explanations (**Loop back after arrival**, **Natural motion** for
+  speed variation and corner pauses, **Stationary GPS drift** for
+  5–15 m idle wander), a configurable OSRM-compatible **Routing server**
+  URL, **Import GPX** / **Export GPX** (Export enables once a simulated
+  trail exists), and **Use pinned point as destination** (all adjustable
+  live while running; reaching a destination with loop disabled transitions
+  to a new forward leg). Both Go buttons stop an active run first.
 
 ## Requirements
 
