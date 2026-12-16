@@ -2337,3 +2337,354 @@ def test_locations_export_logs_the_saved_path():
     )
     result = run_app_js(statements)
     assert result["status"] == "Locations exported: /tmp/locations.json"
+
+
+# --- Section 4: server-side pagination ----------------------------------
+
+# The pager fixtures. The query stub serves a 57-row library: 3 pages at
+# 25 rows, 2 pages at 50. list_locations returns one pin so the map can
+# hold the full list while the table shows one page.
+
+PAGER_ELEMENTS = (
+    "'location-pager': el(), 'page-info': el(),\n"
+    "  'page-prev': el(), 'page-next': el(), 'page-size': el(),\n"
+    "  'location-filter': el()"
+)
+
+QUERY_API_STUB = (
+    "const queries = [];\n"
+    "let mapListCalls = 0;\n"
+    "window.pywebview = {api: {\n"
+    "  query_locations: function (filter, sortKey, ascending, page, size) {\n"
+    "    queries.push([filter, sortKey, ascending, page, size]);\n"
+    "    const total = 57;\n"
+    "    const pages = Math.ceil(total / size);\n"
+    "    const current = Math.min(Math.max(1, page), pages);\n"
+    "    const items = [];\n"
+    "    for (let i = 0;\n"
+    "         i < Math.min(size, total - (current - 1) * size); i += 1) {\n"
+    "      items.push({id: 'loc-' + ((current - 1) * size + i),\n"
+    "        name: 'Place ' + i, latitude: 35.0, longitude: 139.0,\n"
+    "        utc_offset_minutes: 0, timezone: 'Asia/Tokyo'});\n"
+    "    }\n"
+    "    return Promise.resolve({ok: true, data: {\n"
+    "      items: items, total: total, page: current,\n"
+    "      page_size: size, total_pages: pages}});\n"
+    "  },\n"
+    "  list_locations: function () {\n"
+    "    mapListCalls += 1;\n"
+    "    return Promise.resolve({ok: true, data: [\n"
+    "      {id: 'loc-0', name: 'Place 0', latitude: 35.0, longitude: 139.0,\n"
+    "        utc_offset_minutes: 0, timezone: 'Asia/Tokyo'}]});\n"
+    "  }}};\n"
+)
+
+# Non-empty pages make renderMarkers bind popups and fitToMarkers build
+# bounds, which the base stubs do not provide.
+QUERY_MAP_STUBS = (
+    "const pinCount = {n: 0};\n"
+    "L.circleMarker = function (latlng) {\n"
+    "  return {latlng: latlng, bindPopup: function () { return this; }};\n"
+    "};\n"
+    "L.latLngBounds = function (points) { return {points: points}; };\n"
+    "map.fitBounds = function () {};\n"
+    "markerLayer = {clearLayers: function () { pinCount.n = 0; },\n"
+    "  addLayer: function () { pinCount.n += 1; }};\n"
+)
+
+
+def test_reload_queries_one_page_and_fills_the_pager():
+    statements = (
+        js_page(PAGER_ELEMENTS)
+        + QUERY_API_STUB
+        + QUERY_MAP_STUBS
+        + "reloadLocations();\n"
+        + "setTimeout(function () {\n"
+        + "  console.log(JSON.stringify({\n"
+        + "    queries: queries,\n"
+        + "    mapListCalls: mapListCalls,\n"
+        + "    rows: state.locations.length,\n"
+        + "    pins: state.mapLocations.length,\n"
+        + "    pinMarkers: pinCount.n,\n"
+        + "    total: state.totalLocations, page: state.page,\n"
+        + "    size: state.pageSize, pages: state.totalPages,\n"
+        + "    info: byId('page-info').textContent,\n"
+        + "    prev: byId('page-prev').disabled,\n"
+        + "    next: byId('page-next').disabled}));\n"
+        + "}, 0);"
+    )
+    result = run_app_js(statements)
+    assert result["queries"] == [["", None, True, 1, 25]]
+    assert result["mapListCalls"] == 1
+    assert result["rows"] == 25
+    # The map holds every saved pin, even the ones off the current page.
+    assert result["pins"] == 1
+    assert result["pinMarkers"] == 1
+    assert result["total"] == 57
+    assert result["page"] == 1
+    assert result["size"] == 25
+    assert result["pages"] == 3
+    assert result["info"] == "Page 1 of 3 (57)"
+    assert result["prev"] is True
+    assert result["next"] is False
+
+
+def test_page_next_and_prev_reload_the_queried_page():
+    statements = (
+        js_page(PAGER_ELEMENTS)
+        + QUERY_API_STUB
+        + QUERY_MAP_STUBS
+        + "reloadLocations();\n"
+        + "setTimeout(function () {\n"
+        + "  onPageNextClick();\n"
+        + "  setTimeout(function () {\n"
+        + "    onPageNextClick();\n"
+        + "    setTimeout(function () {\n"
+        + "      // Past the last page: the click must not query again.\n"
+        + "      onPageNextClick();\n"
+        + "      setTimeout(function () {\n"
+        + "        onPagePrevClick();\n"
+        + "        setTimeout(function () {\n"
+        + "          console.log(JSON.stringify({\n"
+        + "            pages: queries.map(function (q) { return q[3]; }),\n"
+        + "            page: state.page,\n"
+        + "            info: byId('page-info').textContent,\n"
+        + "            prev: byId('page-prev').disabled,\n"
+        + "            next: byId('page-next').disabled}));\n"
+        + "        }, 0);\n"
+        + "      }, 0);\n"
+        + "    }, 0);\n"
+        + "  }, 0);\n"
+        + "}, 0);"
+    )
+    result = run_app_js(statements)
+    assert result["pages"] == [1, 2, 3, 2]
+    assert result["page"] == 2
+    assert result["info"] == "Page 2 of 3 (57)"
+    assert result["prev"] is False
+    assert result["next"] is False
+
+
+def test_page_size_change_resets_to_page_one():
+    statements = (
+        js_page(PAGER_ELEMENTS)
+        + QUERY_API_STUB
+        + QUERY_MAP_STUBS
+        + "state.page = 2;\n"
+        + "byId('page-size').value = '50';\n"
+        + "onPageSizeChange();\n"
+        + "setTimeout(function () {\n"
+        + "  console.log(JSON.stringify({\n"
+        + "    calls: queries.map(function (q) { return [q[3], q[4]]; }),\n"
+        + "    size: state.pageSize, page: state.page,\n"
+        + "    info: byId('page-info').textContent}));\n"
+        + "}, 0);"
+    )
+    result = run_app_js(statements)
+    assert result["calls"] == [[1, 50]]
+    assert result["size"] == 50
+    assert result["page"] == 1
+    assert result["info"] == "Page 1 of 2 (57)"
+
+
+def test_filter_and_sort_query_from_the_first_page():
+    statements = (
+        js_page(PAGER_ELEMENTS)
+        + QUERY_API_STUB
+        + QUERY_MAP_STUBS
+        + "state.page = 3;\n"
+        + "byId('location-filter').value = 'tokyo';\n"
+        + "onLocationFilterInput();\n"
+        + "setTimeout(function () {\n"
+        + "  toggleSort('name');\n"
+        + "  setTimeout(function () {\n"
+        + "    console.log(JSON.stringify({\n"
+        + "      queries: queries, page: state.page,\n"
+        + "      filter: state.filterText}));\n"
+        + "  }, 0);\n"
+        + "}, 0);"
+    )
+    result = run_app_js(statements)
+    assert result["queries"] == [
+        ["tokyo", None, True, 1, 25],
+        ["tokyo", "name", True, 1, 25],
+    ]
+    assert result["page"] == 1
+    assert result["filter"] == "tokyo"
+
+
+def test_pager_hides_when_empty_and_respects_busy():
+    statements = (
+        js_page(PAGER_ELEMENTS)
+        + "const pagerEvents = [];\n"
+        + "elements['location-pager'] = el({classList: {\n"
+        + "  add: function (c) { pagerEvents.push('+' + c); },\n"
+        + "  remove: function (c) { pagerEvents.push('-' + c); },\n"
+        + "  toggle: function (c, on) {\n"
+        + "    pagerEvents.push((on ? '+' : '-') + c); },\n"
+        + "  contains: function () { return false; }}});\n"
+        + "state.totalLocations = 0;\n"
+        + "renderPager();\n"
+        + "const hiddenWhenEmpty = pagerEvents.slice();\n"
+        + "state.totalLocations = 57;\n"
+        + "state.totalPages = 3;\n"
+        + "state.page = 3;\n"
+        + "renderPager();\n"
+        + "const lastPage = {\n"
+        + "  info: byId('page-info').textContent,\n"
+        + "  prev: byId('page-prev').disabled,\n"
+        + "  next: byId('page-next').disabled};\n"
+        + "state.busy = true;\n"
+        + "renderPager();\n"
+        + "const busy = {\n"
+        + "  prev: byId('page-prev').disabled,\n"
+        + "  next: byId('page-next').disabled};\n"
+        + "console.log(JSON.stringify({\n"
+        + "  hiddenWhenEmpty: hiddenWhenEmpty, lastPage: lastPage,\n"
+        + "  busy: busy}));"
+    )
+    result = run_app_js(statements)
+    assert result["hiddenWhenEmpty"] == ["+hidden"]
+    assert result["lastPage"] == {
+        "info": "Page 3 of 3 (57)", "prev": False, "next": True}
+    assert result["busy"] == {"prev": True, "next": True}
+
+
+def test_export_needs_locations_on_the_page_or_in_the_store():
+    statements = (
+        js_page()
+        + "const btn = {id: 'export-locations', dataset: {},\n"
+        + "  disabled: true};\n"
+        + "document.querySelectorAll = function () { return [btn]; };\n"
+        + "state.locations = [];\n"
+        + "state.totalLocations = 0;\n"
+        + "updateActionState();\n"
+        + "const empty = btn.disabled;\n"
+        + "state.totalLocations = 57;\n"
+        + "updateActionState();\n"
+        + "const offPage = btn.disabled;\n"
+        + "state.busy = true;\n"
+        + "updateActionState();\n"
+        + "const busy = btn.disabled;\n"
+        + "console.log(JSON.stringify({\n"
+        + "  empty: empty, offPage: offPage, busy: busy}));"
+    )
+    result = run_app_js(statements)
+    assert result == {"empty": True, "offPage": False, "busy": True}
+
+
+def test_empty_table_message_distinguishes_filter_from_empty_store():
+    statements = (
+        js_page()
+        + "state.filterText = 'tokyo';\n"
+        + "state.locations = [];\n"
+        + "renderLocations();\n"
+        + "const filtered = byId('no-locations').textContent;\n"
+        + "state.filterText = '';\n"
+        + "renderLocations();\n"
+        + "const plain = byId('no-locations').textContent;\n"
+        + "console.log(JSON.stringify({\n"
+        + "  filtered: filtered, plain: plain}));"
+    )
+    result = run_app_js(statements)
+    assert result == {
+        "filtered": "No matching locations.",
+        "plain": "No saved locations yet. Add one on the left.",
+    }
+
+
+def test_page_size_preference_is_validated_on_load():
+    statements = (
+        js_page(PAGER_ELEMENTS)
+        + "global.localStorage = {\n"
+        + "  data: {},\n"
+        + "  getItem: function (key) {\n"
+        + "    return Object.prototype.hasOwnProperty.call(this.data, key)\n"
+        + "      ? this.data[key] : null; },\n"
+        + "  setItem: function (key, value) { this.data[key] = value; }};\n"
+        + "localStorage.setItem('set-geo-loc-prefs',\n"
+        + "  JSON.stringify({pageSize: 50}));\n"
+        + "applyPrefs();\n"
+        + "const applied = [state.pageSize, byId('page-size').value];\n"
+        + "localStorage.setItem('set-geo-loc-prefs',\n"
+        + "  JSON.stringify({pageSize: 33}));\n"
+        + "applyPrefs();\n"
+        + "const invalid = [state.pageSize, byId('page-size').value];\n"
+        + "console.log(JSON.stringify({applied: applied, invalid: invalid}));"
+    )
+    result = run_app_js(statements)
+    assert result["applied"] == [50, "50"]
+    # An unsupported size is ignored: the last valid choice stands.
+    assert result["invalid"] == [50, "50"]
+
+
+def test_without_query_locations_the_table_lists_and_pager_shows_one_page():
+    # A stub without query_locations (minimal harness / older backend)
+    # still loads the whole list and shows a single-page pager.
+    statements = (
+        js_page(TABLE_STUB + ",\n  'location-filter': el(),\n  "
+        + PAGER_ELEMENTS)
+        + QUERY_MAP_STUBS
+        + "window.pywebview = {api: {list_locations: function () {\n"
+        + "  return Promise.resolve({ok: true, data: [" + LOC_ROW_A + ",\n"
+        + "  " + LOC_ROW_B + "]});\n"
+        + "}}};\n"
+        + "reloadLocations();\n"
+        + "setTimeout(function () {\n"
+        + "  console.log(JSON.stringify({\n"
+        + "    rows: state.locations.length,\n"
+        + "    total: state.totalLocations, pages: state.totalPages,\n"
+        + "    page: state.page, pins: state.mapLocations.length,\n"
+        + "    info: byId('page-info').textContent,\n"
+        + "    prev: byId('page-prev').disabled,\n"
+        + "    next: byId('page-next').disabled}));\n"
+        + "}, 0);"
+    )
+    result = run_app_js(statements)
+    assert result["rows"] == 2
+    assert result["total"] == 2
+    assert result["pages"] == 1
+    assert result["page"] == 1
+    assert result["pins"] == 2
+    assert result["info"] == "Page 1 of 1 (2)"
+    assert result["prev"] is True
+    assert result["next"] is True
+
+
+def test_index_has_the_locations_pager():
+    html = (WEB_DIR / "index.html").read_text(encoding="utf-8")
+    assert 'id="location-pager" class="pager hidden"' in html
+    assert 'id="page-prev" type="button">Prev</button>' in html
+    assert 'id="page-next" type="button">Next</button>' in html
+    assert 'id="page-info" class="pager-info"' in html
+    assert 'id="page-size"' in html
+    for size in ("10", "25", "50", "100"):
+        assert f'<option value="{size}"' in html
+    assert '<option value="25" selected>' in html
+    # The pager sits below the table and the empty-state message.
+    assert html.index('class="table-scroll"') < html.index('id="location-pager"')
+    assert html.index('id="no-locations"') < html.index('id="location-pager"')
+
+
+def test_style_has_locations_pager_rules():
+    css = (WEB_DIR / "style.css").read_text(encoding="utf-8")
+    assert ".pager {" in css
+    assert ".pager-info {" in css
+    assert ".pager-size-label {" in css
+    # The page-size picker keeps its compact width against the global
+    # select rule (width: 100%).
+    assert "#page-size {" in css
+    assert "width: auto;" in css
+
+
+def test_pager_controls_are_wired_in_init():
+    js = (WEB_DIR / "app.js").read_text(encoding="utf-8")
+    wiring = js[js.index("function init()"):]
+    assert "byId('location-filter').addEventListener('input', " \
+        "onLocationFilterInput)" in wiring
+    assert "byId('page-prev').addEventListener('click', onPagePrevClick)" \
+        in wiring
+    assert "byId('page-next').addEventListener('click', onPageNextClick)" \
+        in wiring
+    assert "byId('page-size').addEventListener('change', onPageSizeChange)" \
+        in wiring

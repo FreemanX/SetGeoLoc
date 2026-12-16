@@ -150,6 +150,19 @@
         </table>
       </div>
       <p id="no-locations" class="empty hidden">No saved locations yet. Add one on the left.</p>
+      <div id="location-pager" class="pager hidden">
+        <button id="page-prev" type="button">Prev</button>
+        <span id="page-info" class="pager-info"></span>
+        <button id="page-next" type="button">Next</button>
+        <label class="pager-size-label">Per page
+          <select id="page-size">
+            <option value="10">10</option>
+            <option value="25" selected>25</option>
+            <option value="50">50</option>
+            <option value="100">100</option>
+          </select>
+        </label>
+      </div>
     </section>
   </main>
   <script src="vendor/leaflet/leaflet.js"></script>

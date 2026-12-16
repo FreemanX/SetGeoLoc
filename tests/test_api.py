@@ -34,7 +34,7 @@ def make_api(tmp_path, runner=None, tz_lookup=None, movement_simulation=None,
              fetch_json=None, opener=None, emit_event=None):
     return Api(
         runner=runner or FakeRunner(),
-        store_path=tmp_path / "locations.json",
+        store_path=tmp_path / "locations.db",
         tz_lookup=tz_lookup or (lambda lat, lon: "Asia/Tokyo"),
         now=lambda: datetime(2025, 1, 15, 12, 0, 0, tzinfo=timezone.utc),
         movement_simulation=movement_simulation,
@@ -64,7 +64,7 @@ def test_add_and_list_locations_include_timezone_and_local_time(tmp_path):
 def test_add_location_works_with_real_timezone_lookup_and_default_clock(tmp_path):
     # Regression: default_now() used to pass the timezone class to
     # datetime.now, which broke Api() whenever no clock was injected.
-    api = Api(runner=FakeRunner(), store_path=tmp_path / "locations.json")
+    api = Api(runner=FakeRunner(), store_path=tmp_path / "locations.db")
 
     result = api.add_location("Tokyo", "35.6762", "139.6503")
 
@@ -145,6 +145,76 @@ def test_update_location_reports_bad_input(tmp_path):
     assert "Latitude" in bad["error"]
     assert missing["ok"] is False
     assert "not found" in missing["error"]
+
+
+def test_query_locations_returns_a_page_with_local_times(tmp_path):
+    api = make_api(tmp_path)
+    api.add_location("Tokyo", "35.6762", "139.6503")
+    api.add_location("Dublin", "53.3498", "-6.2603")
+
+    result = api.query_locations(page_size=1)
+
+    assert result["ok"] is True
+    data = result["data"]
+    assert data["total"] == 2
+    assert data["total_pages"] == 2
+    assert (data["page"], data["page_size"]) == (1, 1)
+    record = data["items"][0]
+    assert record["name"] == "Tokyo"
+    assert record["timezone"] == "Asia/Tokyo"
+    assert record["utc_offset_minutes"] == 540
+    assert record["local_time"] == "21:00:00"
+
+
+def test_query_locations_passes_the_filter_sort_and_page_on(tmp_path):
+    api = make_api(tmp_path)
+    for name, latitude, longitude in [
+        ("Osaka", "34.6812", "135.5674"),
+        ("Tokyo", "35.6762", "139.6503"),
+        ("Dublin", "53.3498", "-6.2603"),
+    ]:
+        api.add_location(name, latitude, longitude)
+
+    filtered = api.query_locations(filter_text="osaka")
+    descending = api.query_locations(sort_key="name", sort_ascending=False)
+    second = api.query_locations(page=2, page_size=2)
+
+    assert [r["name"] for r in filtered["data"]["items"]] == ["Osaka"]
+    assert [r["name"] for r in descending["data"]["items"]] == [
+        "Tokyo", "Osaka", "Dublin",
+    ]
+    assert second["data"]["page"] == 2
+    assert [r["name"] for r in second["data"]["items"]] == ["Dublin"]
+
+
+def test_query_locations_unknown_timezone_uses_fallback(tmp_path):
+    api = make_api(tmp_path, tz_lookup=lambda lat, lon: None)
+    api.add_location("Ocean", "0", "-160")
+
+    record = api.query_locations()["data"]["items"][0]
+
+    assert record["timezone"] is None
+    assert record["utc_offset_minutes"] is None
+    assert record["local_time"] is None
+
+
+def test_reads_reuse_the_timezone_the_store_resolved(tmp_path):
+    calls = []
+
+    def lookup(latitude, longitude):
+        calls.append((latitude, longitude))
+        return "Asia/Tokyo"
+
+    api = make_api(tmp_path, tz_lookup=lookup)
+    api.add_location("Tokyo", "35.6762", "139.6503")
+    calls.clear()
+
+    api.list_locations()
+    api.query_locations()
+
+    # The zone was resolved when the record was written; reading it back
+    # must not pay for another lookup.
+    assert calls == []
 
 
 def test_set_location_runs_devicectl_and_reports_success(tmp_path):
@@ -759,7 +829,7 @@ def test_timed_out_movement_simulation_step_cannot_overwrite_cleared_position(tm
             return super().__call__(argv)
 
     runner = SlowStepRunner()
-    api = Api(runner=runner, store_path=tmp_path / "locations.json")
+    api = Api(runner=runner, store_path=tmp_path / "locations.db")
     api._movement_simulation = MovementSimulation(
         set_position=api._set_simulated_position,
         sleep=lambda seconds: None,
@@ -1344,7 +1414,7 @@ def test_default_movement_simulation_cancels_in_flight_calls_on_stop(tmp_path):
     # The default player must wire devicectl.cancel_active so a stop
     # unblocks an in-flight devicectl call right away instead of hitting
     # the join timeout.
-    api = Api(runner=FakeRunner(), store_path=tmp_path / "locations.json")
+    api = Api(runner=FakeRunner(), store_path=tmp_path / "locations.db")
 
     assert api._movement_simulation._cancel_position is devicectl.cancel_active
 

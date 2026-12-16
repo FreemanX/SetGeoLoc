@@ -30,3 +30,6 @@ htmlcov/
 
 # App user data (created at runtime)
 /locations.json
+/locations.db
+/locations.db-*
+/locations.json.migrated

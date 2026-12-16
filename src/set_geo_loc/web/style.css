@@ -339,6 +339,36 @@ button.remove.armed {
   gap: 8px;
 }
 
+/* --- locations pager --------------------------------------------------- */
+
+.pager {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.pager-info {
+  flex: 1;
+  text-align: center;
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.pager-size-label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
+/* The global select rule stretches every select to full width; the
+   page-size picker stays compact. */
+#page-size {
+  width: auto;
+}
+
 .map {
   flex: 1;
   min-height: 0;

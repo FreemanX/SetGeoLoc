@@ -22,7 +22,9 @@ locations.
   Go activates as soon as a point is pinned or valid `lat, lon`
   coordinates are entered, sending that point to the device without
   saving it.
-  Locations persist in `locations.json` in the project directory (gitignored).
+  Locations persist in `locations.db`, a SQLite database in the project
+  directory (gitignored); an older `locations.json` migrates into it on
+  first launch.
 - Apply a location to the selected device, save the current device
   position as a new location, or clear the simulation; every operation
   reports success or the devicectl error text.
@@ -43,11 +45,13 @@ locations.
   that location and the device point. Sort, map state, tile layer, and
   simulation preferences persist across restarts.
 - Filter saved locations by name or timezone, or click a column header
-  (name, latitude, longitude, timezone) to sort the table.
+  (name, latitude, longitude, timezone) to sort the table; both run in SQL
+  on the backend, so they cover the whole library, and the table pages
+  through it (10, 25, 50 or 100 rows per page).
 - Row actions sit behind the `...` button on each row: Edit turns the
   name and coordinates into inputs (`Enter` saves, `Escape` cancels);
   Remove asks again before deleting.
-- External edits to `locations.json` on disk automatically refresh the
+- External edits to `locations.db` on disk automatically refresh the
   table (and backend events push live status/store updates to the UI).
 - Movement simulation: after applying a location, simulate movement from
   that position at a chosen speed (0.5–40 km/h, adjustable live), with
@@ -63,6 +67,24 @@ locations.
   trail exists), and **Use pinned point as destination** (all adjustable
   live while running; reaching a destination with loop disabled transitions
   to a new forward leg). Both Go buttons stop an active run first.
+
+## Saved locations
+
+Saved locations live in `locations.db`, a SQLite database in the app's
+folder (the project directory in a checkout, next to the bundle in a
+release). An older `locations.json` is migrated into the database
+automatically on first launch and renamed to `locations.json.migrated`.
+
+- Filtering (name or timezone) and sorting (any column header) run in SQL
+  on the backend, so they cover the whole library, not just the visible
+  page.
+- The table is paginated: Prev/Next buttons, a page counter with the
+  total count, and a per-page picker (10, 25, 50, 100) that persists
+  across restarts. The map keeps a marker for every saved location, not
+  only the rows on the current page.
+- **Import** merges a JSON file of `{name, latitude, longitude}` records
+  in one write, skipping entries that duplicate stored ones; **Export**
+  writes the whole library back to a JSON file of the same shape.
 
 ## Requirements
 
@@ -90,7 +112,7 @@ For development, run from a checkout:
 - The highlighted table row marks the location applied in this session;
   devicectl cannot report the active simulation after a restart.
 - Store writes are serialized within the app, but two separate processes
-  writing `locations.json` can still clobber each other; edit the file only
+  writing `locations.db` can still clobber each other; edit the database only
   while the app is closed.
 
 ## Development

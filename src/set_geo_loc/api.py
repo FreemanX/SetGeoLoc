@@ -130,8 +130,13 @@ class Api:
                  movement_simulation=None, fetch_json=None, opener=None,
                  emit_event=None):
         self._runner = runner
-        self._store = LocationStore(store_path) if store_path else LocationStore()
+        # The store resolves a location's timezone once, on write, so it
+        # shares this lookup instead of paying for another one per read.
         self._tz_lookup = tz_lookup or timezones.timezone_name
+        self._store = (
+            LocationStore(store_path, tz_lookup=self._tz_lookup)
+            if store_path else LocationStore(tz_lookup=self._tz_lookup)
+        )
         self._now = now or timezones.default_now
         self._fetch_json = fetch_json or _urllib_fetch_json
         self._opener = opener if opener is not None else webbrowser.open
@@ -282,6 +287,28 @@ class Api:
         except Exception as exc:
             return _fail(exc)
 
+    def query_locations(self, filter_text="", sort_key=None, sort_ascending=True,
+                        page=1, page_size=25):
+        """One page of saved locations, filtered and sorted in SQL.
+
+        Returns the page of records with their local times, plus the
+        totals the frontend needs to drive a pager. An unknown sort key
+        keeps the insertion order, and a page past the last one comes
+        back empty with the real totals.
+        """
+        try:
+            result = self._store.query(
+                filter_text=filter_text,
+                sort_key=sort_key,
+                sort_ascending=sort_ascending,
+                page=page,
+                page_size=page_size,
+            )
+            result["items"] = [self._with_local_time(r) for r in result["items"]]
+            return _ok(result)
+        except Exception as exc:
+            return _fail(exc)
+
     def add_location(self, name, latitude, longitude):
         try:
             lat = _to_float(latitude, "Latitude")
@@ -334,7 +361,12 @@ class Api:
         and the record count.
         """
         try:
-            records = self._store.list()
+            # The export holds the record without its timezone: that value
+            # is derived from the coordinates, and an import resolves it.
+            records = [
+                {key: record[key] for key in ("id", "name", "latitude", "longitude")}
+                for record in self._store.list()
+            ]
             if not records:
                 return _fail("No saved locations to export.")
             text = json.dumps(records, indent=2)
@@ -811,6 +843,11 @@ class Api:
         raise StoreError(f"Location {location_id!r} not found.")
 
     def _with_local_time(self, record):
-        tz_name = self._tz_lookup(record["latitude"], record["longitude"])
+        # A record from the store already carries its timezone; the lookup
+        # is a fallback for a record built here, not yet saved.
+        tz_name = (
+            record["timezone"] if "timezone" in record
+            else self._tz_lookup(record["latitude"], record["longitude"])
+        )
         info = timezones.local_time_info(tz_name, now=self._now())
         return {**record, **info}

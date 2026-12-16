@@ -1,12 +1,50 @@
-"""Tests for the saved-location store: validation, add/remove, persistence."""
+"""Tests for the saved-location store: validation, add/remove, persistence,
+SQL filtering and sorting, pagination, and the move off the JSON file."""
+
+import json
+import sqlite3
 
 import pytest
 
-from set_geo_loc.store import LocationStore, StoreError
+from set_geo_loc.store import DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE, LocationStore, StoreError
+
+ZONE = "Asia/Tokyo"
+
+
+def zone_lookup(latitude, longitude):
+    """A fixed lookup, so tests never depend on the real zone database."""
+    return ZONE
+
+
+def make_store(path, tz_lookup=None):
+    """A store on path with a deterministic timezone lookup."""
+    return LocationStore(path, tz_lookup=tz_lookup or zone_lookup)
+
+
+def names(result):
+    """The names of the records in a query result."""
+    return [record["name"] for record in result["items"]]
+
+
+def edit_row(path, sql, parameters=()):
+    """Write to the database directly, the way a corrupt file would."""
+    conn = sqlite3.connect(path)
+    try:
+        conn.execute(sql, parameters)
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def legacy_json(tmp_path, records):
+    """Write an older locations.json next to the database path."""
+    path = tmp_path / "locations.json"
+    path.write_text(json.dumps(records), encoding="utf-8")
+    return path
 
 
 def test_add_and_list_roundtrip(tmp_path):
-    store = LocationStore(tmp_path / "locations.json")
+    store = make_store(tmp_path / "locations.db")
 
     store.add("Tokyo", 35.6762, 139.6503)
 
@@ -20,24 +58,24 @@ def test_add_and_list_roundtrip(tmp_path):
 
 
 def test_change_token_tracks_file_edits(tmp_path):
-    path = tmp_path / "locations.json"
-    store = LocationStore(path)
-    before = store.change_token()
+    path = tmp_path / "locations.db"
+    store = make_store(path)
+    assert store.change_token() == "missing"
 
     store.add("Tokyo", 35.6762, 139.6503)
     after_add = store.change_token()
     store.remove(store.list()[0]["id"])
     after_remove = store.change_token()
 
-    assert before != after_add
     assert after_add != after_remove
-    assert LocationStore(path).change_token() == after_remove
+    assert make_store(path).change_token() == after_remove
 
 
 def test_concurrent_adds_do_not_clobber_each_other(tmp_path):
     import threading
 
-    store = LocationStore(tmp_path / "locations.json")
+    path = tmp_path / "locations.db"
+    store = make_store(path)
     threads = [
         threading.Thread(target=store.add, args=(f"loc-{i}", 0.0, float(i)))
         for i in range(20)
@@ -47,29 +85,29 @@ def test_concurrent_adds_do_not_clobber_each_other(tmp_path):
     for thread in threads:
         thread.join()
 
-    reloaded = LocationStore(tmp_path / "locations.json").list()
+    reloaded = make_store(path).list()
     assert sorted(r["name"] for r in reloaded) == sorted(
         f"loc-{i}" for i in range(20)
     )
 
 
 def test_persist_and_reload_roundtrip(tmp_path):
-    path = tmp_path / "locations.json"
-    LocationStore(path).add("Tokyo", 35.6762, 139.6503)
-    LocationStore(path).add("Dublin", 53.3498, -6.2603)
+    path = tmp_path / "locations.db"
+    make_store(path).add("Tokyo", 35.6762, 139.6503)
+    make_store(path).add("Dublin", 53.3498, -6.2603)
 
-    reloaded = LocationStore(path).list()
+    reloaded = make_store(path).list()
 
     assert [r["name"] for r in reloaded] == ["Tokyo", "Dublin"]
 
 
 def test_missing_file_lists_empty(tmp_path):
-    assert LocationStore(tmp_path / "locations.json").list() == []
+    assert make_store(tmp_path / "locations.db").list() == []
 
 
 def test_remove_deletes_only_the_target(tmp_path):
-    store = LocationStore(tmp_path / "locations.json")
-    keep = store.add("Tokyo", 35.6762, 139.6503)
+    store = make_store(tmp_path / "locations.db")
+    store.add("Tokyo", 35.6762, 139.6503)
     drop = store.add("Dublin", 53.3498, -6.2603)
 
     store.remove(drop["id"])
@@ -78,23 +116,23 @@ def test_remove_deletes_only_the_target(tmp_path):
 
 
 def test_remove_unknown_id_raises(tmp_path):
-    store = LocationStore(tmp_path / "locations.json")
+    store = make_store(tmp_path / "locations.db")
 
     with pytest.raises(StoreError, match="not found"):
         store.remove("no-such-id")
 
 
 def test_remove_persists(tmp_path):
-    path = tmp_path / "locations.json"
-    store = LocationStore(path)
+    path = tmp_path / "locations.db"
+    store = make_store(path)
     record = store.add("Tokyo", 35.6762, 139.6503)
     store.remove(record["id"])
 
-    assert LocationStore(path).list() == []
+    assert make_store(path).list() == []
 
 
 def test_update_renames_and_moves_but_keeps_the_id(tmp_path):
-    store = LocationStore(tmp_path / "locations.json")
+    store = make_store(tmp_path / "locations.db")
     record = store.add("Tokyo", 35.6762, 139.6503)
 
     updated = store.update(record["id"], "  Osaka  ", 34.6812, 135.5674)
@@ -106,7 +144,7 @@ def test_update_renames_and_moves_but_keeps_the_id(tmp_path):
 
 
 def test_update_rejects_unknown_id_and_blank_name(tmp_path):
-    store = LocationStore(tmp_path / "locations.json")
+    store = make_store(tmp_path / "locations.db")
     record = store.add("Tokyo", 35.6762, 139.6503)
 
     with pytest.raises(StoreError, match="not found"):
@@ -115,11 +153,9 @@ def test_update_rejects_unknown_id_and_blank_name(tmp_path):
         store.update(record["id"], "  ", 34.68, 135.57)
 
 
-@pytest.mark.parametrize(
-    "name", ["", "   "],
-)
+@pytest.mark.parametrize("name", ["", "   "])
 def test_add_rejects_blank_names(tmp_path, name):
-    store = LocationStore(tmp_path / "locations.json")
+    store = make_store(tmp_path / "locations.db")
 
     with pytest.raises(StoreError, match="[Nn]ame"):
         store.add(name, 0.0, 0.0)
@@ -140,14 +176,14 @@ def test_add_rejects_blank_names(tmp_path, name):
     ],
 )
 def test_add_rejects_out_of_range_or_non_numeric_coordinates(tmp_path, latitude, longitude):
-    store = LocationStore(tmp_path / "locations.json")
+    store = make_store(tmp_path / "locations.db")
 
     with pytest.raises(StoreError):
         store.add("X", latitude, longitude)
 
 
 def test_add_accepts_boundary_coordinates(tmp_path):
-    store = LocationStore(tmp_path / "locations.json")
+    store = make_store(tmp_path / "locations.db")
 
     store.add("Poles", 90, -180)
     store.add("Other", -90, 180)
@@ -155,38 +191,108 @@ def test_add_accepts_boundary_coordinates(tmp_path):
     assert len(store.list()) == 2
 
 
-def test_corrupt_store_file_raises(tmp_path):
-    path = tmp_path / "locations.json"
+def test_save_leaves_no_sidecar_files(tmp_path):
+    path = tmp_path / "locations.db"
+    store = make_store(path)
+    store.add("Tokyo", 35.6762, 139.6503)
+    store.remove(store.list()[0]["id"])
+
+    assert [p.name for p in tmp_path.iterdir()] == ["locations.db"]
+
+
+def test_corrupt_database_file_raises(tmp_path):
+    path = tmp_path / "locations.db"
     path.write_text("{not json", encoding="utf-8")
 
     with pytest.raises(StoreError, match="Could not read"):
-        LocationStore(path).list()
+        make_store(path).list()
 
 
-def test_malformed_record_in_store_file_raises(tmp_path):
-    import json
+@pytest.mark.parametrize("column, value", [("latitude", 99.0), ("name", "   ")])
+def test_malformed_row_in_database_raises(tmp_path, column, value):
+    path = tmp_path / "locations.db"
+    make_store(path).add("Tokyo", 35.6762, 139.6503)
 
-    path = tmp_path / "locations.json"
-    path.write_text(json.dumps([{"name": "Missing id", "latitude": 1.0, "longitude": 2.0}]), encoding="utf-8")
-
-    with pytest.raises(StoreError, match="malformed"):
-        LocationStore(path).list()
-
-    path.write_text(json.dumps([{"id": "1", "name": "Bad lat", "latitude": 99.0, "longitude": 2.0}]), encoding="utf-8")
+    edit_row(path, f"UPDATE locations SET {column} = ?", (value,))
 
     with pytest.raises(StoreError, match="malformed"):
-        LocationStore(path).list()
+        make_store(path).list()
 
 
-def test_save_leaves_no_temp_files(tmp_path):
-    store = LocationStore(tmp_path / "locations.json")
-    store.add("Tokyo", 35.6762, 139.6503)
-    assert [p.name for p in tmp_path.iterdir()] == ["locations.json"]
+def test_schema_creates_the_routes_table(tmp_path):
+    path = tmp_path / "locations.db"
+    make_store(path).add("Tokyo", 35.6762, 139.6503)
+
+    conn = sqlite3.connect(path)
+    try:
+        columns = [row[1] for row in conn.execute("PRAGMA table_info(routes)")]
+    finally:
+        conn.close()
+
+    assert columns == ["id", "name", "waypoints_json", "created_at"]
+
+
+# --- timezone stored with the record -----------------------------------
+
+
+def test_add_stores_the_resolved_timezone(tmp_path):
+    path = tmp_path / "locations.db"
+
+    record = make_store(path).add("Tokyo", 35.6762, 139.6503)
+
+    assert record["timezone"] == ZONE
+    assert make_store(path).list()[0]["timezone"] == ZONE
+
+
+def test_update_resolves_the_timezone_for_the_new_position(tmp_path):
+    path = tmp_path / "locations.db"
+    store = make_store(
+        path, tz_lookup=lambda latitude, longitude: "north" if latitude > 0 else "south"
+    )
+    record = store.add("Tokyo", 35.6762, 139.6503)
+
+    updated = store.update(record["id"], "Sydney", -33.8688, 151.2093)
+
+    assert updated["timezone"] == "south"
+    assert make_store(path).list()[0]["timezone"] == "south"
+
+
+def test_import_records_stores_the_resolved_timezone(tmp_path):
+    store = make_store(tmp_path / "locations.db")
+
+    store.import_records([
+        {"name": "Tokyo", "latitude": 35.6762, "longitude": 139.6503},
+    ])
+
+    assert store.list()[0]["timezone"] == ZONE
+
+
+def test_a_missing_timezone_is_stored_and_not_looked_up_again(tmp_path):
+    path = tmp_path / "locations.db"
+    calls = []
+
+    def lookup(latitude, longitude):
+        calls.append((latitude, longitude))
+        return None
+
+    store = make_store(path, tz_lookup=lookup)
+    record = store.add("Ocean", 0.0, 0.0)
+
+    assert record["timezone"] is None
+    assert store.list()[0]["timezone"] is None
+    assert names(store.query()) == ["Ocean"]
+    assert store.query()["items"][0]["timezone"] is None
+    # Open ocean has no zone, and that is a stored answer, not a missing
+    # one: reads must not pay for another lookup.
+    assert calls == [(0.0, 0.0)]
+
+
+# --- import records ------------------------------------------------------
 
 
 def test_import_records_appends_valid_records_with_fresh_ids(tmp_path):
-    path = tmp_path / "locations.json"
-    store = LocationStore(path)
+    path = tmp_path / "locations.db"
+    store = make_store(path)
     existing = store.add("Tokyo", 35.6762, 139.6503)
 
     result = store.import_records([
@@ -201,11 +307,11 @@ def test_import_records_appends_valid_records_with_fresh_ids(tmp_path):
     assert [r["name"] for r in records] == ["Tokyo", "Dublin", "Osaka"]
     assert len({r["id"] for r in records}) == 3
     assert all(r["id"] != existing["id"] for r in records[1:])
-    assert LocationStore(path).list() == records
+    assert make_store(path).list() == records
 
 
 def test_import_records_skips_duplicates_in_store_and_within_the_list(tmp_path):
-    store = LocationStore(tmp_path / "locations.json")
+    store = make_store(tmp_path / "locations.db")
     store.add("Tokyo", 35.6762, 139.6503)
 
     result = store.import_records([
@@ -222,14 +328,14 @@ def test_import_records_skips_duplicates_in_store_and_within_the_list(tmp_path):
 
 
 def test_import_records_of_an_empty_list_changes_nothing(tmp_path):
-    path = tmp_path / "locations.json"
-    store = LocationStore(path)
+    path = tmp_path / "locations.db"
+    store = make_store(path)
     store.add("Tokyo", 35.6762, 139.6503)
     before = store.list()
 
     assert store.import_records([]) == {"added": 0, "skipped": 0}
     assert store.list() == before
-    assert [p.name for p in tmp_path.iterdir()] == ["locations.json"]
+    assert [p.name for p in tmp_path.iterdir()] == ["locations.db"]
 
 
 @pytest.mark.parametrize("incoming", [
@@ -239,7 +345,7 @@ def test_import_records_of_an_empty_list_changes_nothing(tmp_path):
     42,
 ])
 def test_import_records_rejects_non_list_input(tmp_path, incoming):
-    store = LocationStore(tmp_path / "locations.json")
+    store = make_store(tmp_path / "locations.db")
     store.add("Tokyo", 35.6762, 139.6503)
 
     with pytest.raises(StoreError):
@@ -258,8 +364,8 @@ def test_import_records_rejects_non_list_input(tmp_path, incoming):
     {"name": "X", "latitude": 35.6762},            # no longitude
 ])
 def test_import_records_rejects_malformed_entries_without_partial_writes(tmp_path, entry):
-    path = tmp_path / "locations.json"
-    store = LocationStore(path)
+    path = tmp_path / "locations.db"
+    store = make_store(path)
     store.add("Tokyo", 35.6762, 139.6503)
 
     with pytest.raises(StoreError):
@@ -270,4 +376,217 @@ def test_import_records_rejects_malformed_entries_without_partial_writes(tmp_pat
         ])
 
     assert [r["name"] for r in store.list()] == ["Tokyo"]
-    assert LocationStore(path).list() == store.list()
+    assert make_store(path).list() == store.list()
+
+
+# --- migration off the older JSON file -----------------------------------
+
+
+def test_legacy_json_is_imported_once_and_renamed(tmp_path):
+    path = tmp_path / "locations.db"
+    legacy_json(tmp_path, [
+        {"id": "a1", "name": "Paris", "latitude": 48.8566, "longitude": 2.3522},
+        {"id": "a2", "name": "  Rome  ", "latitude": 41.9028, "longitude": 12.4964},
+    ])
+
+    records = make_store(path).list()
+
+    assert [(r["id"], r["name"]) for r in records] == [("a1", "Paris"), ("a2", "Rome")]
+    assert all(r["timezone"] == ZONE for r in records)
+    assert sorted(p.name for p in tmp_path.iterdir()) == [
+        "locations.db", "locations.json.migrated",
+    ]
+
+
+def test_migrated_records_are_not_reimported_after_a_delete(tmp_path):
+    path = tmp_path / "locations.db"
+    legacy_json(tmp_path, [
+        {"id": "a1", "name": "Paris", "latitude": 48.8566, "longitude": 2.3522},
+    ])
+    store = make_store(path)
+    store.remove(store.list()[0]["id"])
+
+    assert make_store(path).list() == []
+    assert (tmp_path / "locations.json.migrated").is_file()
+
+
+def test_an_existing_database_is_not_replaced_by_the_json_file(tmp_path):
+    path = tmp_path / "locations.db"
+    make_store(path).add("Tokyo", 35.6762, 139.6503)
+    legacy_json(tmp_path, [
+        {"id": "a1", "name": "Paris", "latitude": 48.8566, "longitude": 2.3522},
+    ])
+
+    assert [r["name"] for r in make_store(path).list()] == ["Tokyo"]
+    assert (tmp_path / "locations.json").is_file()
+
+
+@pytest.mark.parametrize("raw, match", [
+    ("{not json", "Could not read"),
+    (json.dumps({"id": "a1"}), "malformed"),
+    (json.dumps([{"name": "No id", "latitude": 1.0, "longitude": 2.0}]), "malformed"),
+    (json.dumps([{"id": "a1", "name": "  ", "latitude": 1.0, "longitude": 2.0}]), "malformed"),
+    (json.dumps([
+        {"id": "a1", "name": "Paris", "latitude": 48.8566, "longitude": 2.3522},
+        {"id": "a1", "name": "Rome", "latitude": 41.9028, "longitude": 12.4964},
+    ]), "malformed"),
+])
+def test_unreadable_legacy_json_raises_and_leaves_it_alone(tmp_path, raw, match):
+    path = tmp_path / "locations.db"
+    legacy = tmp_path / "locations.json"
+    legacy.write_text(raw, encoding="utf-8")
+
+    with pytest.raises(StoreError, match=match):
+        make_store(path).list()
+
+    # Nothing was imported and nothing was renamed: the next start retries.
+    assert legacy.is_file()
+    assert not path.exists()
+
+
+# --- query: filter, sort, page -------------------------------------------
+
+
+def test_query_filters_on_name_and_timezone(tmp_path):
+    store = make_store(
+        tmp_path / "locations.db",
+        # Split on longitude, so no zone name collides with a place name.
+        tz_lookup=lambda latitude, longitude: (
+            "Asia/Tokyo" if longitude > 0 else "Europe/Dublin"
+        ),
+    )
+    store.add("Tokyo Tower", 35.6762, 139.6503)
+    store.add("Osaka Castle", 34.6812, 135.5674)
+    store.add("Dublin Port", 53.3498, -6.2603)
+
+    assert names(store.query("tower")) == ["Tokyo Tower"]
+    # Case does not matter, on either side of the match.
+    assert names(store.query("TOWER")) == ["Tokyo Tower"]
+    assert names(store.query("  dublin  ")) == ["Dublin Port"]
+    # The timezone is searched too, so a zone name finds its points.
+    assert names(store.query("asia/tokyo")) == ["Tokyo Tower", "Osaka Castle"]
+    assert names(store.query("tokyo")) == ["Tokyo Tower", "Osaka Castle"]
+    assert store.query("nowhere")["total"] == 0
+
+
+def test_query_treats_like_metacharacters_as_literal_text(tmp_path):
+    store = make_store(tmp_path / "locations.db")
+    store.add("100% Bank", 35.0, 139.0)
+    store.add("a_b Lane", 35.1, 139.1)
+    store.add("AXB Lane", 35.2, 139.2)
+
+    # Unescaped, "%" would match every row and "_" any single character.
+    assert names(store.query("%")) == ["100% Bank"]
+    assert names(store.query("100%")) == ["100% Bank"]
+    assert names(store.query("a_b")) == ["a_b Lane"]
+    assert names(store.query("back\\slash")) == []
+
+
+def test_query_sorts_by_name_ignoring_case(tmp_path):
+    store = make_store(tmp_path / "locations.db")
+    store.add("tokyo", 35.6762, 139.6503)
+    store.add("DUBLIN", 53.3498, -6.2603)
+    store.add("Osaka", 34.6812, 135.5674)
+
+    assert names(store.query(sort_key="name")) == ["DUBLIN", "Osaka", "tokyo"]
+    assert names(store.query(sort_key="name", sort_ascending=False)) == [
+        "tokyo", "Osaka", "DUBLIN",
+    ]
+
+
+def test_query_sorts_by_latitude_and_longitude(tmp_path):
+    store = make_store(tmp_path / "locations.db")
+    store.add("Tokyo", 35.6762, 139.6503)
+    store.add("Osaka", 34.6812, 135.5674)
+    store.add("Dublin", 53.3498, -6.2603)
+
+    assert names(store.query(sort_key="latitude")) == ["Osaka", "Tokyo", "Dublin"]
+    assert names(store.query(sort_key="longitude", sort_ascending=False)) == [
+        "Tokyo", "Osaka", "Dublin",
+    ]
+
+
+def test_query_sorts_by_timezone_and_keeps_no_zone_last(tmp_path):
+    store = make_store(
+        tmp_path / "locations.db",
+        tz_lookup=lambda latitude, longitude: (
+            "Asia/Tokyo" if longitude > 100
+            else "Europe/Paris" if longitude > 0 else None
+        ),
+    )
+    store.add("Ocean", 0.0, 0.0)
+    store.add("Paris", 48.8566, 2.3522)
+    store.add("Tokyo", 35.6762, 139.6503)
+
+    assert names(store.query(sort_key="timezone")) == ["Tokyo", "Paris", "Ocean"]
+    # A point with no zone stays last in both directions.
+    assert names(store.query(sort_key="timezone", sort_ascending=False)) == [
+        "Paris", "Tokyo", "Ocean",
+    ]
+
+
+@pytest.mark.parametrize("sort_key", [None, "", "name;", "DROP TABLE locations"])
+def test_query_with_an_unknown_sort_key_keeps_insertion_order(tmp_path, sort_key):
+    store = make_store(tmp_path / "locations.db")
+    store.add("Tokyo", 35.6762, 139.6503)
+    store.add("Osaka", 34.6812, 135.5674)
+
+    assert names(store.query(sort_key=sort_key)) == ["Tokyo", "Osaka"]
+
+
+def test_query_returns_the_page_and_the_totals(tmp_path):
+    store = make_store(tmp_path / "locations.db")
+    for index in range(5):
+        store.add(f"loc-{index}", float(index), float(index))
+
+    first = store.query(page=1, page_size=2)
+    last = store.query(page=3, page_size=2)
+
+    assert (first["total"], first["page"], first["page_size"], first["total_pages"]) == (
+        5, 1, 2, 3,
+    )
+    assert names(first) == ["loc-0", "loc-1"]
+    assert names(last) == ["loc-4"]
+    assert last["page"] == 3
+
+
+def test_query_defaults_to_one_page_of_the_default_size(tmp_path):
+    store = make_store(tmp_path / "locations.db")
+    for index in range(30):
+        store.add(f"loc-{index}", float(index), float(index))
+
+    result = store.query()
+
+    assert (result["page"], result["page_size"], result["total_pages"]) == (
+        1, DEFAULT_PAGE_SIZE, 2,
+    )
+    assert len(result["items"]) == DEFAULT_PAGE_SIZE
+
+
+@pytest.mark.parametrize("page, page_size, expected", [
+    (0, 2, (1, 2)),
+    (-3, 2, (1, 2)),
+    (99, 2, (3, 2)),
+    (1, 0, (1, 1)),
+    (1, -1, (1, 1)),
+    (1, MAX_PAGE_SIZE + 1, (1, MAX_PAGE_SIZE)),
+    ("2", "2", (2, 2)),
+])
+def test_query_clamps_page_and_page_size(tmp_path, page, page_size, expected):
+    store = make_store(tmp_path / "locations.db")
+    for index in range(5):
+        store.add(f"loc-{index}", float(index), float(index))
+
+    result = store.query(page=page, page_size=page_size)
+
+    assert (result["page"], result["page_size"]) == expected
+    assert result["items"], "a clamped page still returns rows"
+
+
+def test_query_on_an_empty_store(tmp_path):
+    result = make_store(tmp_path / "locations.db").query()
+
+    assert result == {
+        "items": [], "total": 0, "page": 1,
+        "page_size": DEFAULT_PAGE_SIZE, "total_pages": 1,
+    }

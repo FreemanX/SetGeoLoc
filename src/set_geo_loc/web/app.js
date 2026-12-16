@@ -11,6 +11,14 @@ const state = {
   busy: false,
   sortKey: null,
   sortAscending: true,
+  // Pagination and server-side query state: the table shows one page
+  // of the store; mapLocations holds every saved pin for the map.
+  page: 1,
+  pageSize: 25,
+  totalLocations: 0,
+  totalPages: 1,
+  filterText: '',
+  mapLocations: [],
   movementRunning: false,
   // The pinned search result or map click waiting to be added:
   // {name (or null), latitude, longitude}.
@@ -44,6 +52,9 @@ const state = {
 // helpers no-op when it is missing.
 
 const PREFS_KEY = 'set-geo-loc-prefs';
+
+// Row counts the per-page picker offers; anything else is ignored.
+const PAGE_SIZES = [10, 25, 50, 100];
 
 function loadPrefs() {
   if (typeof localStorage === 'undefined') return {};
@@ -144,12 +155,14 @@ function updateActionState() {
       disabled = disabled || deviceTrailPoints.length === 0;
     }
     if (btn.id === 'export-locations') {
-      // Export needs records: the saved-locations library must hold
-      // at least one location before there is a file to write.
-      disabled = disabled || state.locations.length === 0;
+      // Export needs records: the library must hold at least one
+      // location, even when the current page happens to be empty.
+      disabled = disabled || (state.totalLocations === 0 &&
+        state.locations.length === 0);
     }
     btn.disabled = disabled;
   });
+  renderPager();
 }
 
 // Runs one backend operation with the busy state held for its whole
@@ -295,8 +308,14 @@ function refreshDevices() {
 function renderLocations() {
   const table = byId('location-table');
   table.textContent = '';
-  const visible = visibleLocations();
-  byId('no-locations').classList.toggle('hidden', visible.length > 0);
+  const visible = queryLocationsAvailable() ? state.locations : visibleLocations();
+  const empty = byId('no-locations');
+  empty.classList.toggle('hidden', visible.length > 0);
+  if (!visible.length) {
+    empty.textContent = state.filterText.trim()
+      ? 'No matching locations.'
+      : 'No saved locations yet. Add one on the left.';
+  }
   visible.forEach(function (location) {
     table.appendChild(locationRow(location));
   });
@@ -346,9 +365,14 @@ function toggleSort(key) {
     state.sortKey = key;
     state.sortAscending = true;
   }
-  renderLocations();
-  updateActionState();
+  state.page = 1;
   savePrefs({ sortKey: state.sortKey, sortAscending: state.sortAscending });
+  if (queryLocationsAvailable()) {
+    reloadLocations();
+  } else {
+    renderLocations();
+    updateActionState();
+  }
 }
 
 function updateSortHeaders() {
@@ -632,25 +656,125 @@ function disarmAll() {
   document.querySelectorAll('button.armed').forEach(disarm);
 }
 
+// The backend does the filtering, sorting and paging in SQL. Minimal
+// test stubs (and older backends) only provide list_locations, so the
+// table falls back to the client-side path.
+
+function queryLocationsAvailable() {
+  return Boolean(
+    window.pywebview && window.pywebview.api &&
+    typeof window.pywebview.api.query_locations === 'function'
+  );
+}
+
 function reloadLocations() {
+  if (queryLocationsAvailable()) {
+    return call(
+      'query_locations', state.filterText, state.sortKey,
+      state.sortAscending, state.page, state.pageSize
+    ).then(function (result) {
+      if (!result.ok) {
+        setStatus('Could not load locations: ' + result.error, 'error');
+        return;
+      }
+      const data = result.data;
+      state.locations = data.items;
+      state.totalLocations = data.total;
+      state.page = data.page;
+      state.pageSize = data.page_size;
+      state.totalPages = data.total_pages;
+      return refreshMapLocations().then(finishLocationReload);
+    });
+  }
   return call('list_locations').then(function (result) {
     if (!result.ok) {
       setStatus('Could not load locations: ' + result.error, 'error');
       return;
     }
     state.locations = result.data;
-    if (state.lastAppliedId && !state.locations.some(function (l) {
-      return l.id === state.lastAppliedId;
-    })) {
-      state.lastAppliedId = null;
-    }
-    renderLocations();
-    renderMarkers();
-
-    updateActionState();
-    tickClocks();
-    syncStoreToken();
+    state.mapLocations = result.data;
+    state.totalLocations = result.data.length;
+    state.totalPages = 1;
+    state.page = 1;
+    finishLocationReload();
   });
+}
+
+// The map keeps every saved pin, not just the rows of the current
+// page. list_locations is the full list; without it (or on failure)
+// the map falls back to the page the table shows.
+
+function refreshMapLocations() {
+  if (!window.pywebview || !window.pywebview.api ||
+      typeof window.pywebview.api.list_locations !== 'function') {
+    state.mapLocations = state.locations;
+    return Promise.resolve();
+  }
+  return call('list_locations').then(function (result) {
+    state.mapLocations = result.ok ? result.data : state.locations;
+  });
+}
+
+function finishLocationReload() {
+  if (state.lastAppliedId && !state.mapLocations.some(function (l) {
+    return l.id === state.lastAppliedId;
+  })) {
+    state.lastAppliedId = null;
+  }
+  renderLocations();
+  renderPager();
+  renderMarkers();
+  updateActionState();
+  tickClocks();
+  syncStoreToken();
+}
+
+// The filter box is a server-side query now: every keystroke asks the
+// backend for the first page that matches, from page one.
+
+function onLocationFilterInput() {
+  state.filterText = byId('location-filter').value;
+  state.page = 1;
+  if (queryLocationsAvailable()) {
+    reloadLocations();
+  } else {
+    renderLocations();
+  }
+}
+
+function onPagePrevClick() {
+  if (state.page > 1) {
+    state.page -= 1;
+    reloadLocations();
+  }
+}
+
+function onPageNextClick() {
+  if (state.page < state.totalPages) {
+    state.page += 1;
+    reloadLocations();
+  }
+}
+
+function onPageSizeChange() {
+  state.pageSize = Number(byId('page-size').value);
+  state.page = 1;
+  savePrefs({ pageSize: state.pageSize });
+  reloadLocations();
+}
+
+// The pager shows the page position and hides itself when the store
+// is empty; the buttons also wait out a busy operation.
+
+function renderPager() {
+  const pager = byId('location-pager');
+  const hasRows = state.totalLocations > 0;
+  pager.classList.toggle('hidden', !hasRows);
+  if (!hasRows) return;
+  byId('page-info').textContent = 'Page ' + state.page + ' of ' +
+    state.totalPages + ' (' + state.totalLocations + ')';
+  byId('page-prev').disabled = state.busy || state.page <= 1;
+  byId('page-next').disabled = state.busy || state.page >= state.totalPages;
 }
 
 // --- saved locations import and export ---------------------------------
@@ -1092,7 +1216,7 @@ function renderMarkers() {
   if (!map) return;
   markerLayer.clearLayers();
   markerById = {};
-  state.locations.forEach(function (location) {
+  state.mapLocations.forEach(function (location) {
     const marker = locationMarker(location);
     markerLayer.addLayer(marker);
     markerById[location.id] = marker;
@@ -1133,12 +1257,12 @@ function markerPopup(location) {
 // (add, remove, external file change) keep the user's pan and zoom.
 
 function updateMapView(firstRender, appliedChanged) {
-  if (!state.locations.length) {
+  if (!state.mapLocations.length) {
     resetMapView();
     return;
   }
   if (appliedChanged && state.lastAppliedId) {
-    const applied = state.locations.find(function (l) {
+    const applied = state.mapLocations.find(function (l) {
       return l.id === state.lastAppliedId;
     });
     if (applied) {
@@ -1155,7 +1279,7 @@ function fitToMarkers() {
     pendingMapRefit = fitToMarkers;
     return;
   }
-  const bounds = L.latLngBounds(state.locations.map(function (l) {
+  const bounds = L.latLngBounds(state.mapLocations.map(function (l) {
     return [l.latitude, l.longitude];
   }));
   // maxZoom keeps a single location from zooming in to street level.
@@ -1191,7 +1315,7 @@ function focusLocation(location) {
 // is empty. Shared by the locate control and the empty-list render.
 
 function resetMapView() {
-  if (!state.locations.length) {
+  if (!state.mapLocations.length) {
     map.setView([0, 0], 2);
     return;
   }
@@ -2055,7 +2179,8 @@ function syncDeviceSelection() {
   return call('device_position', device.udid).then(function (result) {
     if (result.ok && result.data) {
       const position = result.data;
-      const match = state.locations.find(function (location) {
+      const pool = state.mapLocations.length ? state.mapLocations : state.locations;
+      const match = pool.find(function (location) {
         return location.latitude === position.latitude &&
           location.longitude === position.longitude;
       });
@@ -2096,6 +2221,12 @@ function applyPrefs() {
     state.sortKey = prefs.sortKey;
     state.sortAscending = prefs.sortAscending !== false;
   }
+  const pageSize = Number(prefs.pageSize);
+  if (PAGE_SIZES.indexOf(pageSize) !== -1) {
+    state.pageSize = pageSize;
+    const sizeSelect = byId('page-size');
+    if (sizeSelect) sizeSelect.value = String(pageSize);
+  }
   const speed = Number(prefs.movementSpeed);
   if (isFinite(speed) && speed >= 0.5 && speed <= 40) {
     byId('movement-speed').value = String(speed);
@@ -2135,10 +2266,13 @@ function init() {
   byId('add-form').addEventListener('submit', addLocation);
   byId('clear-location').addEventListener('click', clearSimulatedLocation);
   byId('save-position').addEventListener('click', saveDevicePosition);
-  byId('location-filter').addEventListener('input', renderLocations);
+  byId('location-filter').addEventListener('input', onLocationFilterInput);
   byId('import-locations').addEventListener('click', onImportLocationsClick);
   byId('locations-file-input').addEventListener('change', onLocationsFileChosen);
   byId('export-locations').addEventListener('click', onExportLocationsClick);
+  byId('page-prev').addEventListener('click', onPagePrevClick);
+  byId('page-next').addEventListener('click', onPageNextClick);
+  byId('page-size').addEventListener('change', onPageSizeChange);
   byId('search-input').addEventListener('input', updateActionState);
   byId('movement-dest-button').addEventListener('click', onDestinationToggle);
   byId('movement-add-waypoint-button').addEventListener('click',
