@@ -1,6 +1,6 @@
 #!/bin/bash
-# Build the release zip: the runtime project files plus the SetGeoLoc.app
-# bundle, laid out so the bundle launcher finds the project beside itself.
+# Build the release zip: a self-contained SetGeoLoc.app that carries the
+# project files inside Contents/Resources, so the bundle runs from anywhere.
 # Usage: build_release.sh [version]  (default: the pyproject version)
 set -euo pipefail
 
@@ -12,9 +12,9 @@ STAGE="$ROOT/dist/$NAME"
 rm -rf "$STAGE"
 mkdir -p "$STAGE"
 cd "$ROOT"
-cp pyproject.toml uv.lock README.md LICENSE "$STAGE/"
-cp -R src "$STAGE/src"
-find "$STAGE" -name '__pycache__' -type d -exec rm -rf {} +
+
+# Docs sit beside the bundle in the zip.
+cp README.md LICENSE "$STAGE/"
 
 APP="$STAGE/SetGeoLoc.app"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
@@ -23,8 +23,14 @@ awk -v ver="$VERSION" '
   { prev = $0; print }
 ' packaging/Info.plist > "$APP/Contents/Info.plist"
 cp packaging/SetGeoLoc "$APP/Contents/MacOS/SetGeoLoc"
-cp packaging/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
 chmod +x "$APP/Contents/MacOS/SetGeoLoc"
+cp packaging/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
+
+# The project files travel inside the bundle: the launcher resolves the
+# project root to Contents/Resources and runs uv sync against it there.
+cp pyproject.toml uv.lock README.md LICENSE "$APP/Contents/Resources/"
+cp -R src "$APP/Contents/Resources/src"
+find "$STAGE" -name '__pycache__' -type d -exec rm -rf {} +
 
 cd "$ROOT/dist"
 rm -f "$NAME.zip"

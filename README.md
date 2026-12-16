@@ -74,9 +74,11 @@ locations.
 
 ## Run
 
-Download the release zip from GitHub Releases, unzip it anywhere and
-double-click `SetGeoLoc.app`; the first launch syncs the environment with
-`uv`, and the app shows its name and icon in the Dock.
+Download the release zip from GitHub Releases and unzip it. The bundle is
+self-contained: drag `SetGeoLoc.app` anywhere (for example, `/Applications`)
+and double-click it. The first launch runs `uv sync --no-dev` to set up the
+Python environment inside the bundle, and the app shows its name and icon in
+the Dock.
 
 For development, run from a checkout:
 

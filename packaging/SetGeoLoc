@@ -1,9 +1,12 @@
 #!/bin/bash
-# Launcher for the set-geo-loc app bundle. The bundle exists so macOS shows
-# the app name and icon in the Dock instead of "python3.13". The bundle sits
-# beside the project files (release zip layout): sync the environment on the
-# first launch, then start the app from it.
-DIR="$(cd "$(dirname "$0")/../../.." && pwd)"
+# Launcher for the self-contained set-geo-loc app bundle. The project files
+# travel inside Contents/Resources, so the bundle runs from anywhere: sync
+# the environment when it is missing, stale (the bundle moved) or out of
+# date with uv.lock, then start the app from it.
+# pwd -P: uv writes the resolved (physical) path into the entry-point
+# shebang, so DIR must be physical too or a symlinked path would force a
+# re-sync on every launch.
+DIR="$(cd "$(dirname "$0")/../Resources" && pwd -P)"
 cd "$DIR" || exit 1
 # Finder launches GUI apps with a minimal PATH that omits Homebrew and
 # user-local bin directories where uv is typically installed.
@@ -16,14 +19,44 @@ show_error() {
   fi
 }
 
-if [ ! -x "$DIR/.venv/bin/set-geo-loc" ]; then
+notify_setup() {
+  # Lightweight, non-blocking hint; Finder launches have no terminal.
+  if [ ! -t 2 ] && command -v osascript >/dev/null 2>&1; then
+    osascript -e 'display notification "Setting up Python environment on first launch..." with title "set-geo-loc"' >/dev/null 2>&1 || true
+  fi
+}
+
+EXE="$DIR/.venv/bin/set-geo-loc"
+LOCK_SHA="$(shasum -a 256 "$DIR/uv.lock" | awk '{print $1}')"
+STORED_SHA="$(cat "$DIR/.venv/.uv-lock.sha256" 2>/dev/null || true)"
+
+needs_sync=0
+stale_venv=0
+if [ ! -x "$EXE" ]; then
+  needs_sync=1
+elif [ "$(head -n 1 "$EXE")" != "#!$DIR/.venv/bin/python" ]; then
+  # The venv was built at another path: the bundle moved since the last
+  # sync. Recreate it so the entry-point shebang points here again.
+  needs_sync=1
+  stale_venv=1
+elif [ "$LOCK_SHA" != "$STORED_SHA" ]; then
+  needs_sync=1
+fi
+
+if [ "$needs_sync" = 1 ]; then
+  notify_setup
   if ! command -v uv >/dev/null 2>&1; then
     show_error "uv is required to run set-geo-loc: https://docs.astral.sh/uv/getting-started/installation/"
     exit 1
   fi
-  if ! uv sync; then
+  if [ "$stale_venv" = 1 ]; then
+    rm -rf "$DIR/.venv"
+  fi
+  if ! uv sync --no-dev; then
     show_error "Failed to set up the Python environment with uv sync."
     exit 1
   fi
+  shasum -a 256 "$DIR/uv.lock" | awk '{print $1}' > "$DIR/.venv/.uv-lock.sha256"
 fi
+
 exec "$DIR/.venv/bin/set-geo-loc"

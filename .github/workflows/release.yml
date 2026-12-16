@@ -13,6 +13,20 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: astral-sh/setup-uv@v5
+      - name: Set up Python
+        run: |
+          uv python install 3.13
+          uv sync
+      - name: Run tests
+        run: uv run pytest
+      - name: Check JavaScript syntax
+        run: node --check src/set_geo_loc/web/app.js src/set_geo_loc/web/coords.js
+      - name: Check shell script syntax
+        run: bash -n packaging/SetGeoLoc scripts/build_release.sh
       - name: Build the release zip
         run: bash scripts/build_release.sh "${GITHUB_REF_NAME#v}"
       - name: Create the release
@@ -21,4 +35,5 @@ jobs:
         run: |
           gh release create "$GITHUB_REF_NAME" dist/SetGeoLoc-*.zip \
             --title "$GITHUB_REF_NAME" \
-            --notes "Download the zip, unzip it anywhere and double-click SetGeoLoc.app."
+            --generate-notes \
+            --notes "Download the zip, unzip it, and move SetGeoLoc.app anywhere (for example, Applications)."
