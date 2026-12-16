@@ -63,17 +63,21 @@ locations.
   explanations (**Loop back after arrival**, **Natural motion** for
   speed variation and corner pauses, **Stationary GPS drift** for
   5–15 m idle wander), a configurable OSRM-compatible **Routing server**
-  URL, **Import GPX** / **Export GPX** (Export enables once a simulated
-  trail exists), and **Use pinned point as destination** (all adjustable
-  live while running; reaching a destination with loop disabled transitions
-  to a new forward leg). Both Go buttons stop an active run first.
+  URL, **Import GPX** / **Export GPX** (imported GPX tracks preview on the
+  map immediately with a **Clear GPX** option; Export enables once a
+  simulated trail exists), and multi-waypoint routing via **Use pinned
+  point as destination** / **Add waypoint** / **Clear route** with
+  numbered map markers (all adjustable live while running; reaching a
+  route's end with loop disabled transitions to a new forward leg). Both
+  Go buttons stop an active run first.
 
 ## Saved locations
 
 Saved locations live in `locations.db`, a SQLite database in the app's
-folder (the project directory in a checkout, next to the bundle in a
-release). An older `locations.json` is migrated into the database
-automatically on first launch and renamed to `locations.json.migrated`.
+folder (the project directory in a checkout, or `Contents/Resources` inside
+`SetGeoLoc.app` in a release). An older `locations.json` is migrated into
+the database automatically on first launch and renamed to
+`locations.json.migrated`.
 
 - Filtering (name or timezone) and sorting (any column header) run in SQL
   on the backend, so they cover the whole library, not just the visible
