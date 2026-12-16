@@ -323,6 +323,22 @@ button.remove.armed {
   gap: 8px;
 }
 
+/* Saved locations header: the title sits left, the Import and Export
+   actions right, matching the map panel's header row. */
+
+.locations-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.locations-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
 .map {
   flex: 1;
   min-height: 0;
@@ -422,6 +438,36 @@ button.remove.armed {
   opacity: 0.85;
   stroke-linecap: round;
   stroke-linejoin: round;
+}
+
+/* The route preview: a thin dotted accent line through the waypoints of
+   a run that has not started yet, so a multi-stop route reads as a
+   route before the device moves. */
+
+.route-preview {
+  stroke: var(--accent);
+  stroke-width: 2;
+  stroke-dasharray: 2 6;
+  fill: none;
+  opacity: 0.75;
+}
+
+/* A route waypoint: a numbered accent disc. The number orders the stops
+   of a run, and the outline keeps it distinct from a saved location
+   dot and from the search pin. */
+
+.map-marker.waypoint {
+  width: 18px;
+  height: 18px;
+  box-sizing: border-box;
+  background: var(--bg);
+  color: var(--accent);
+  border: 2px solid var(--accent);
+  border-radius: 50%;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 14px;
+  text-align: center;
 }
 
 /* Leaflet theming: tiles are bright, the controls follow the app theme. */

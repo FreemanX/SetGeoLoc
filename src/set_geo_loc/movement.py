@@ -224,10 +224,14 @@ class MovementSimulation:
         self._path = None
         self._leg_total = None
         self._leg_traveled = 0.0
-        # Destination mode: the target the run heads for (the
-        # destination, or the start point when looping back), plus the
-        # pause bookkeeping (elapsed time excludes paused stretches).
-        self._dest = None
+        # Route mode: the ordered waypoints the run visits (the target
+        # it heads for right now is _target), plus the pause
+        # bookkeeping (elapsed time excludes paused stretches).
+        self._waypoints = []
+        self._waypoint_index = 0
+        # True while a looping run heads back to its start point; the
+        # route restarts from its first waypoint once it gets there.
+        self._returning = False
         self._loop = False
         self._target = None
         self._paused = False
@@ -242,9 +246,6 @@ class MovementSimulation:
         self._prefetch_result = None
         self._prefetch_thread = None
         self._leg_counter = 0
-        # Start point of the current leg; the destination-loop prefetch
-        # plans the return leg from the target back to this point.
-        self._leg_start = None
         # The prefetch draws from its own RNG so it never races the
         # step loop's self._rng.
         self._prefetch_rng = random.Random()
@@ -262,13 +263,15 @@ class MovementSimulation:
         self._gpx_points = None
 
     def start(self, udid, latitude, longitude, speed_kmh, dest=None, loop=False,
-              natural_motion=False, stationary_drift=False, gpx_points=None):
+              natural_motion=False, stationary_drift=False, gpx_points=None,
+              waypoints=None):
         """Start a run from the given position; stops any active run.
 
-        With dest, the run follows planned road legs toward that point
-        (straight-line fallback when planning fails), stops cleanly on
-        arrival, or loops back to the start point when loop is set.
-        Without dest, the run wanders as before.
+        With waypoints (a list of (lat, lon)), the run follows planned
+        road legs through them in order (straight-line fallback when
+        planning fails) and keeps moving freely once the last one is
+        reached, or walks the route again when loop is set. A dest is a
+        route of one. Without either, the run wanders as before.
 
         natural_motion adds per-step speed variation and brief pauses
         at sharp turns. stationary_drift keeps the device wandering
@@ -301,9 +304,11 @@ class MovementSimulation:
             self._path = None
             self._leg_total = None
             self._leg_traveled = 0.0
-            self._dest = tuple(dest) if dest else None
+            self._waypoints = self._route(waypoints, dest)
+            self._waypoint_index = 0
+            self._returning = False
             self._loop = bool(loop)
-            self._target = self._dest
+            self._target = self._waypoints[0] if self._waypoints else None
             self._paused = False
             self._pause_started = None
             self._pause_offset = 0.0
@@ -315,7 +320,6 @@ class MovementSimulation:
             self._prefetch_result = None
             self._prefetch_thread = None
             self._leg_counter = 0
-            self._leg_start = None
             self._gpx_mode = gpx_path is not None
             self._gpx_points = gpx_list
             if gpx_path is not None:
@@ -387,13 +391,19 @@ class MovementSimulation:
             self._speed_kmh = speed_kmh
         self._notify_status()
 
-    def set_destination(self, dest):
-        """Set or clear the destination live and replan the active leg."""
-        normalized = tuple(dest) if dest is not None else None
+    def set_waypoints(self, waypoints):
+        """Replace the run's route live and replan the active leg.
+
+        The new waypoints start at the device's current position; an
+        empty list drops the route and lets the run wander.
+        """
+        route = self._route(waypoints, None)
         with self._lock:
-            self._dest = normalized
-            self._target = normalized
-            if normalized is not None:
+            self._waypoints = route
+            self._waypoint_index = 0
+            self._returning = False
+            self._target = route[0] if route else None
+            if route:
                 self._gpx_mode = False
                 self._gpx_points = None
             stop_flag = self._stop_flag if self._running else None
@@ -402,6 +412,39 @@ class MovementSimulation:
         if stop_flag is not None:
             self._begin_leg(stop_flag)
         self._notify_status()
+
+    def set_destination(self, dest):
+        """Set or clear a single destination live."""
+        self.set_waypoints([dest] if dest else [])
+
+    def clear_gpx(self):
+        """Drop an imported GPX route and replan the active leg.
+
+        The run keeps its waypoints and falls back to planned roads,
+        or wanders freely when it has none.
+        """
+        with self._lock:
+            self._gpx_mode = False
+            self._gpx_points = None
+            stop_flag = self._stop_flag if self._running else None
+        with self._prefetch_lock:
+            self._prefetch_result = None
+        if stop_flag is not None:
+            self._begin_leg(stop_flag)
+        self._notify_status()
+
+    @staticmethod
+    def _route(waypoints, dest):
+        """Normalize start() route arguments into a list of (lat, lon).
+
+        waypoints wins; a dest alone is a route of one; neither is an
+        empty route.
+        """
+        if waypoints:
+            return [tuple(point) for point in waypoints]
+        if dest:
+            return [tuple(dest)]
+        return []
 
     def set_loop(self, loop):
         """Toggle loop-back mode live."""
@@ -480,12 +523,27 @@ class MovementSimulation:
                 "paused": self._paused,
                 "planned_path": self._planned_path(),
                 "destination": (
-                    {"lat": self._dest[0], "lon": self._dest[1]}
-                    if self._dest is not None
+                    {"lat": self._target[0], "lon": self._target[1]}
+                    if self._target is not None
                     else None
                 ),
+                "waypoints": [
+                    {"lat": point[0], "lon": point[1]}
+                    for point in self._remaining_waypoints()
+                ],
                 "error": self._error,
             }
+
+    def _remaining_waypoints(self):
+        """The run's waypoints still ahead, in order.
+
+        The run's lock is held by the caller. A looping run heading
+        back to its start point reports the whole route again, because
+        the route restarts from its first waypoint once it arrives.
+        """
+        if self._returning:
+            return self._waypoints
+        return self._waypoints[self._waypoint_index:]
 
     def _notify_status(self):
         """Tell the status listener that the run status may have changed.
@@ -584,14 +642,14 @@ class MovementSimulation:
                 paused = self._paused
 
     def _handle_leg_end(self, stop_flag, position):
-        """Decide what a finished leg means for a destination run.
+        """Decide what a finished leg means for the run.
 
-        Returns "finished" when the target was reached and the run
-        should stop cleanly, or "continue" to plan the next leg.
+        Returns "finished" when the run should stop cleanly, or
+        "continue" to plan the next leg.
         """
         with self._lock:
             if self._gpx_mode:
-                # GPX mode: the imported polyline has no destination;
+                # GPX mode: the imported polyline has no waypoints;
                 # a finished route loops or ends the run.
                 if self._loop:
                     return "continue"
@@ -600,14 +658,64 @@ class MovementSimulation:
             target = self._target
             if target is None or haversine_m(position, target) > ARRIVAL_RADIUS_M:
                 return "continue"
-            if self._loop:
-                # Swap between the destination and the run's start point.
-                self._target = self._start if target == self._dest else self._dest
-                return "continue"
-            _LOGGER.info("destination reached; continuing to a new destination")
-            self._dest = None
-            self._target = None
+            self._advance_waypoint()
             return "continue"
+
+    def _advance_waypoint(self):
+        """Point the run at its next target after reaching this one.
+
+        The run's lock is held by the caller. A looping run walks the
+        waypoints, then the start point, then the waypoints again; a
+        run without loop drops its route and wanders on instead.
+        """
+        if self._returning:
+            self._returning = False
+            if not self._loop:
+                # Loop was switched off on the way back: the route is
+                # over and the run wanders.
+                self._end_route()
+                return
+            self._waypoint_index = 0
+            self._target = self._waypoints[0]
+            return
+        index = self._waypoint_index + 1
+        if index < len(self._waypoints):
+            self._waypoint_index = index
+            self._target = self._waypoints[index]
+            return
+        if self._loop:
+            # Loop back to the run's start point; the route restarts
+            # from its first waypoint once the device gets there.
+            self._returning = True
+            self._target = self._start
+            return
+        _LOGGER.info("route finished; continuing to a new destination")
+        self._end_route()
+
+    def _end_route(self):
+        """Drop the run's route so the device keeps moving freely.
+
+        The run's lock is held by the caller.
+        """
+        self._waypoints = []
+        self._waypoint_index = 0
+        self._returning = False
+        self._target = None
+
+    def _next_target(self):
+        """The target of the leg after the current one, or None.
+
+        The run's lock is held by the caller. None means the route
+        ends here, so there is no next leg to plan.
+        """
+        if self._returning:
+            return self._waypoints[0]
+        index = self._waypoint_index + 1
+        if index < len(self._waypoints):
+            return self._waypoints[index]
+        if self._loop:
+            return self._start
+        return None
 
     def _push(self, stop_flag, udid, latitude, longitude):
         """Send one position, retrying transient connection failures.
@@ -661,10 +769,6 @@ class MovementSimulation:
             self._leg_counter += 1
             current_leg = self._leg_counter
             latitude, longitude = self._lat, self._lon
-            # Record the leg's start before any snap-in prepend: the
-            # destination-loop prefetch plans the return leg from the
-            # target back to this point.
-            self._leg_start = (latitude, longitude)
             speed = self._speed_kmh
             target = self._target
         points = self._take_prefetched(stop_flag, current_leg)
@@ -706,11 +810,10 @@ class MovementSimulation:
         planned in a daemon thread so _begin_leg can use the result
         without stalling on the step loop. A leg no longer than the
         lead window is planned synchronously instead: there is no lead
-        time to hide. A destination run without loop ends at arrival,
-        so it is never prefetched; a destination loop prefetched the
-        return leg from the target back to the leg's start. At most one
-        prefetch runs at a time; its result is only consumed when the
-        run and the leg id still match.
+        time to hide. A routed leg is prefetched toward the route's
+        next target, and a route that ends here is never prefetched.
+        At most one prefetch runs at a time; its result is only
+        consumed when the run and the leg id still match.
         """
         with self._lock:
             if self._stop_flag is not stop_flag:
@@ -726,21 +829,19 @@ class MovementSimulation:
             latitude, longitude = self._lat, self._lon
             speed = self._speed_kmh
             target = self._target
-            loop = self._loop
-            leg_start = self._leg_start
+            next_target = self._next_target()
             leg_id = self._leg_counter + 1
-        # A destination run without loop ends at arrival: no next leg
-        # exists to pre-fetch.
-        if target is not None and not loop:
-            return
-        if target is not None:
-            # Destination loop: the next leg runs from this leg's end
-            # (the target) back to this leg's start.
-            plan_from = target
-            plan_to = leg_start
-        else:
+        if target is None:
+            # Wandering: the next leg starts wherever this one ends.
             plan_from = (latitude, longitude)
             plan_to = None
+        elif next_target is None:
+            # The route ends here: no next leg exists to pre-fetch.
+            return
+        else:
+            # The next leg runs from this one's target on to the next.
+            plan_from = target
+            plan_to = next_target
         if step_m <= 0.0 or remaining >= PREFETCH_LEAD_SECONDS * step_m:
             return
         if plan_to is not None:

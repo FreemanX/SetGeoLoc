@@ -22,9 +22,16 @@ const state = {
   devicePosition: null,
   // The saved location being edited in the table, or null.
   editingId: null,
-  // The run destination pinned from the search panel ({latitude,
-  // longitude} or null); without one the simulation wanders freely.
-  runDestination: null,
+  // The run's route: an ordered list of {latitude, longitude} waypoints
+  // the simulation visits in order; without one it wanders freely.
+  runWaypoints: [],
+  // Where the route ends: its last waypoint. Derived from the route so
+  // the two can never disagree.
+  get runDestination() {
+    return this.runWaypoints.length
+      ? this.runWaypoints[this.runWaypoints.length - 1]
+      : null;
+  },
   // True while an active run is paused by the Pause button.
   movementPaused: false,
   // Points imported from a GPX file ([lat, lon] pairs, or null); when
@@ -135,6 +142,11 @@ function updateActionState() {
       // run moved. deviceTrailPoints is cleared and rebuilt by the
       // trail helpers, which refresh this state.
       disabled = disabled || deviceTrailPoints.length === 0;
+    }
+    if (btn.id === 'export-locations') {
+      // Export needs records: the saved-locations library must hold
+      // at least one location before there is a file to write.
+      disabled = disabled || state.locations.length === 0;
     }
     btn.disabled = disabled;
   });
@@ -641,6 +653,66 @@ function reloadLocations() {
   });
 }
 
+// --- saved locations import and export ---------------------------------
+
+// Import reads the chosen JSON file in the browser and hands the raw
+// text to the backend, which validates every record, skips exact
+// duplicates and appends the rest in a single write.
+
+function onImportLocationsClick() {
+  byId('locations-file-input').click();
+}
+
+function onLocationsFileChosen() {
+  const input = byId('locations-file-input');
+  const file = input.files && input.files[0];
+  if (!file) return;
+  const reader = new FileReader();
+  reader.onload = function () {
+    runBusy(function () {
+      return call('import_locations', String(reader.result)).then(
+        function (result) {
+          if (!result.ok) {
+            setStatus('Import failed: ' + result.error, 'error');
+            return;
+          }
+          const added = result.data.added;
+          const skipped = result.data.skipped;
+          setStatus(
+            skipped > 0
+              ? 'Imported ' + added + ' location(s), skipped ' +
+                skipped + ' duplicate(s).'
+              : 'Imported ' + added + ' location(s).',
+            'success'
+          );
+          return reloadLocations();
+        }
+      );
+    });
+  };
+  reader.onerror = function () {
+    setStatus('Import failed: the file could not be read.', 'error');
+  };
+  reader.readAsText(file);
+  // Clearing the field lets the same file be chosen again.
+  input.value = '';
+}
+
+// Export writes the whole saved-locations library; the backend offers a
+// save dialog and returns the chosen path.
+
+function onExportLocationsClick() {
+  runBusy(function () {
+    return call('export_locations').then(function (result) {
+      if (!result.ok) {
+        setStatus('Locations export failed: ' + result.error, 'error');
+        return;
+      }
+      setStatus('Locations exported: ' + result.data.path, 'success');
+    });
+  });
+}
+
 // --- place search and add --------------------------------------------
 
 // A query that parses as "lat, lon" pins directly; anything else goes to
@@ -1008,6 +1080,9 @@ function initMap() {
   });
   map.addControl(new LocateControl());
   markerLayer = L.layerGroup().addTo(map);
+  // Route waypoints get their own layer: a store reload clears the
+  // saved-location markers, and must not touch the running route.
+  waypointLayer = L.layerGroup().addTo(map);
   map.setView([0, 0], 2);
   map.on('click', onMapClick);
   map.on('dragstart', cancelDeviceFollow);
@@ -1309,6 +1384,42 @@ function clearPlannedRoute() {
   }
 }
 
+// The route on the map: a numbered marker per waypoint, joined by a
+// thin preview line. Reached waypoints drop off as a run moves on, so
+// what is left is the route still ahead.
+
+let waypointLayer = null;
+let routePreview = null;
+
+function renderWaypointMarkers() {
+  if (!waypointLayer) return;
+  waypointLayer.clearLayers();
+  state.runWaypoints.forEach(function (point, index) {
+    waypointLayer.addLayer(L.marker([point.latitude, point.longitude], {
+      icon: L.divIcon({
+        className: 'map-marker waypoint',
+        html: String(index + 1),
+        iconSize: [18, 18],
+        iconAnchor: [9, 9],
+      }),
+    }));
+  });
+  renderRoutePreview();
+}
+
+function renderRoutePreview() {
+  if (!map) return;
+  if (routePreview) {
+    map.removeLayer(routePreview);
+    routePreview = null;
+  }
+  if (state.runWaypoints.length < 2) return;
+  routePreview = L.polyline(waypointPairs(), {
+    className: 'route-preview',
+    interactive: false,
+  }).addTo(map);
+}
+
 // A new run restarts the trail from the run's start position; the
 // device marker pulses while the run is active.
 
@@ -1337,72 +1448,124 @@ function trackDeviceOnStatus(data) {
 // start-from picker: the run always starts from the position the app
 // last set, which only the backend knows.
 
-// Destination-based run: the pinned point becomes the target the route
-// leads to; without one the simulation wanders freely.
+// Route-based run: the pinned points become the waypoints the route
+// visits in order; without any the simulation wanders freely.
 
 function onDestinationToggle() {
-  if (state.runDestination) {
-    clearRunDestination();
+  if (state.runWaypoints.length) {
+    clearRunRoute();
     return;
   }
   if (!state.searchPin) {
     setStatus('Pin a point first (search or click the map).', 'error');
     return;
   }
-  state.runDestination = {
-    latitude: state.searchPin.latitude,
-    longitude: state.searchPin.longitude,
-  };
-  byId('movement-dest').textContent = 'Destination: ' +
-    fmtCoord(state.runDestination.latitude) + ', ' +
-    fmtCoord(state.runDestination.longitude);
-  byId('movement-dest-button').textContent = 'Clear destination';
+  setRunWaypoints([pinnedPoint()]);
+  if (!state.movementRunning) return;
+  const dest = state.runDestination;
+  runBusy(function () {
+    return call(
+      'set_movement_simulation_destination',
+      String(dest.latitude),
+      String(dest.longitude)
+    ).then(function (result) {
+      if (!result.ok) {
+        setStatus(result.error, 'error');
+        return;
+      }
+      updateMovementSimulationLine(result.data);
+      updatePlannedRoute(result.data);
+      setStatus('Destination updated for active run.', 'success');
+    });
+  });
+}
+
+// Append the pinned point to the route, so several pins become one
+// multi-stop run.
+
+function onAddWaypointClick() {
+  if (!state.searchPin) {
+    setStatus('Pin a point first (search or click the map).', 'error');
+    return;
+  }
+  setRunWaypoints(state.runWaypoints.concat([pinnedPoint()]));
+  pushRunWaypoints('Waypoint added to the route.', 'success');
+}
+
+// Drop the whole route; the run wanders again.
+
+function clearRunRoute() {
+  setRunWaypoints([]);
+  pushRunWaypoints('Route cleared; continuing free roam.', 'info');
+}
+
+function setRunWaypoints(points) {
+  state.runWaypoints = points.slice();
+  renderRunRoute();
   updateActionState();
-  if (state.movementRunning) {
-    const dest = state.runDestination;
-    runBusy(function () {
-      return call(
-        'set_movement_simulation_destination',
-        String(dest.latitude),
-        String(dest.longitude)
-      ).then(function (result) {
+}
+
+// Send the route to an active run, so the device follows it from here
+// on instead of waiting for the next start.
+
+function pushRunWaypoints(message, kind) {
+  if (!state.movementRunning) return;
+  runBusy(function () {
+    return call('set_movement_simulation_waypoints', waypointPairs()).then(
+      function (result) {
         if (!result.ok) {
           setStatus(result.error, 'error');
           return;
         }
         updateMovementSimulationLine(result.data);
         updatePlannedRoute(result.data);
-        setStatus('Destination updated for active run.', 'success');
-      });
-    });
-  }
-}
-
-function resetRunDestinationDisplay() {
-  state.runDestination = null;
-  byId('movement-dest').textContent = 'No destination: free roam.';
-  byId('movement-dest-button').textContent =
-    'Use pinned point as destination';
-  updateActionState();
-}
-
-function clearRunDestination() {
-  resetRunDestinationDisplay();
-  if (state.movementRunning) {
-    runBusy(function () {
-      return call('set_movement_simulation_destination', null, null).then(
-        function (result) {
-          if (!result.ok) {
-            setStatus(result.error, 'error');
-            return;
-          }
-          updateMovementSimulationLine(result.data);
-          updatePlannedRoute(result.data);
-          setStatus('Destination cleared; continuing free roam.', 'info');
+        if (message) {
+          setStatus(message, kind);
         }
-      );
-    });
+      }
+    );
+  });
+}
+
+// Draw the route everywhere it shows: the panel hint and buttons, and
+// the markers and preview line on the map.
+
+function renderRunRoute() {
+  const count = state.runWaypoints.length;
+  byId('movement-dest').textContent = routeHint();
+  byId('movement-dest-button').textContent = count
+    ? 'Clear destination'
+    : 'Use pinned point as destination';
+  byId('movement-add-waypoint-button').classList.toggle('hidden', count === 0);
+  byId('movement-clear-dest-button').classList.toggle('hidden', count === 0);
+  renderWaypointMarkers();
+}
+
+function routeHint() {
+  if (!state.runWaypoints.length) return 'No destination: free roam.';
+  if (state.runWaypoints.length === 1) {
+    const point = state.runWaypoints[0];
+    return 'Destination: ' + fmtCoord(point.latitude) + ', ' +
+      fmtCoord(point.longitude);
   }
+  return 'Waypoints: ' + state.runWaypoints.map(function (point) {
+    return fmtCoord(point.latitude) + ', ' + fmtCoord(point.longitude);
+  }).join(' > ');
+}
+
+// The route as the backend and the map want it: [[lat, lon], ...].
+
+function waypointPairs() {
+  return state.runWaypoints.map(function (point) {
+    return [point.latitude, point.longitude];
+  });
+}
+
+function pinnedPoint() {
+  return {
+    latitude: state.searchPin.latitude,
+    longitude: state.searchPin.longitude,
+  };
 }
 
 function startMovementSimulation() {
@@ -1420,7 +1583,10 @@ function startMovementSimulation() {
     setStatus('Speed must be between 0.5 and 40 km/h.', 'error');
     return;
   }
-  const dest = state.runDestination;
+  const route = state.runWaypoints;
+  // A one-point route stays a plain destination; a multi-point route
+  // travels as a list of waypoints.
+  const dest = route.length === 1 ? route[0] : null;
   const loop = Boolean(byId('movement-loop') && byId('movement-loop').checked);
   const natural = Boolean(
     byId('movement-natural') && byId('movement-natural').checked
@@ -1434,7 +1600,8 @@ function startMovementSimulation() {
       'start_movement_simulation', device.udid, String(speed),
       dest ? String(dest.latitude) : null,
       dest ? String(dest.longitude) : null,
-      loop, natural, drift, state.gpxPoints
+      loop, natural, drift, state.gpxPoints,
+      route.length > 1 ? waypointPairs() : null
     ).then(function (result) {
       if (!result.ok) {
         // Includes "no location set on the device": the simulation can
@@ -1630,6 +1797,8 @@ function onGpxFileChosen() {
           state.gpxPoints = result.data.points;
           showGpxStatus('Imported ' + result.data.count +
             ' points; the next run follows this route.');
+          previewGpxRoute(result.data.points);
+          byId('movement-clear-gpx').classList.remove('hidden');
         }
       );
     });
@@ -1640,6 +1809,39 @@ function onGpxFileChosen() {
   reader.readAsText(file);
   // Clearing the field lets the same file be chosen again.
   input.value = '';
+}
+
+// Show the imported route on the map as soon as it lands, and offer to
+// drop it again.
+
+function previewGpxRoute(points) {
+  updatePlannedRoute({ planned_path: points });
+  if (!map || typeof map.fitBounds !== 'function' || isMapCollapsed()) return;
+  map.fitBounds(L.latLngBounds(points), { padding: [30, 30] });
+}
+
+function clearGpxRoute() {
+  state.gpxPoints = null;
+  byId('movement-clear-gpx').classList.add('hidden');
+  const status = byId('movement-gpx-status');
+  status.textContent = '';
+  status.classList.add('hidden');
+  if (!state.movementRunning) {
+    clearPlannedRoute();
+    return;
+  }
+  runBusy(function () {
+    return call('clear_movement_simulation_gpx').then(function (result) {
+      if (!result.ok) {
+        setStatus(result.error, 'error');
+        return;
+      }
+      updateMovementSimulationLine(result.data);
+      updatePlannedRoute(result.data);
+      setStatus('GPX route cleared; the run follows planned roads again.',
+        'info');
+    });
+  });
 }
 
 // Export writes the trail collected so far; the backend offers a save
@@ -1693,17 +1895,35 @@ function pollMovementSimulationStatus() {
 // One status snapshot applied to the UI: the status line, the device
 // marker and trail, the planned route, the follow-pan and the run-end
 // cleanup. Shared by the polling fallback and the backend event push;
-// ignored while a run is not active or a backend call is in flight, so
-// a late event cannot fight the call that caused it.
+// While a run is active the backend reports the waypoints still ahead;
+// the markers and the hint follow them, so reached points drop off as
+// the run moves on.
+
+function syncRunWaypoints(data) {
+  if (!data || !Array.isArray(data.waypoints)) return;
+  const remaining = data.waypoints.map(function (point) {
+    return { latitude: point.lat, longitude: point.lon };
+  });
+  if (sameRoute(remaining, state.runWaypoints)) return;
+  setRunWaypoints(remaining);
+}
+
+function sameRoute(a, b) {
+  if (a.length !== b.length) return false;
+  return a.every(function (point, index) {
+    return point.latitude === b[index].latitude &&
+      point.longitude === b[index].longitude;
+  });
+}
+
+// Status events are ignored while a run is not active or a backend call
+// is in flight, so a late event cannot fight the call that caused it.
 function applyMovementSimulationStatus(data) {
   if (!data || !state.movementRunning || state.busy) return;
   updateMovementSimulationLine(data);
   trackDeviceOnStatus(data);
   updatePlannedRoute(data);
-  if (data.running && data.destination === null &&
-      state.runDestination !== null) {
-    resetRunDestinationDisplay();
-  }
+  syncRunWaypoints(data);
   if (followDevice && data.current) {
     map.panTo([data.current.lat, data.current.lon]);
   }
@@ -1916,8 +2136,15 @@ function init() {
   byId('clear-location').addEventListener('click', clearSimulatedLocation);
   byId('save-position').addEventListener('click', saveDevicePosition);
   byId('location-filter').addEventListener('input', renderLocations);
+  byId('import-locations').addEventListener('click', onImportLocationsClick);
+  byId('locations-file-input').addEventListener('change', onLocationsFileChosen);
+  byId('export-locations').addEventListener('click', onExportLocationsClick);
   byId('search-input').addEventListener('input', updateActionState);
   byId('movement-dest-button').addEventListener('click', onDestinationToggle);
+  byId('movement-add-waypoint-button').addEventListener('click',
+    onAddWaypointClick);
+  byId('movement-clear-dest-button').addEventListener('click', clearRunRoute);
+  byId('movement-clear-gpx').addEventListener('click', clearGpxRoute);
   byId('movement-start-button').addEventListener('click', startMovementSimulation);
   byId('movement-pause-button').addEventListener('click', toggleMovementSimulationPause);
   byId('movement-speed').addEventListener('change', onMovementSimulationSpeedChange);

@@ -282,6 +282,7 @@ def test_idle_status_shape():
         "paused": False,
         "planned_path": [],
         "destination": None,
+        "waypoints": [],
         "error": None,
     }
 
@@ -605,6 +606,148 @@ def test_destination_run_moves_in_a_straight_line_when_planning_fails():
     assert status["error"] is None
     assert status["following_roads"] is False
     assert status["planned_path"] == []
+
+
+def test_waypoint_route_visits_every_waypoint_in_order():
+    # A multi-stop route: the run walks the waypoints one after another,
+    # and status() reports only the stops still ahead. Without loop the
+    # route ends at the last waypoint and the run wanders on from there.
+    waypoints = [(35.001, 139.0), (35.002, 139.0), (35.003, 139.0)]
+    setter = RecordingSetter()
+    stopper = StopAfter(60)
+    parked = threading.Event()
+    released = threading.Event()
+
+    def sleep(seconds):
+        # Park the run on its first step, so the test can read the whole
+        # route before any of it is walked.
+        if not parked.is_set():
+            parked.set()
+            released.wait(timeout=5.0)
+            parked.clear()
+        stopper(seconds)
+
+    player = MovementSimulation(
+        set_position=setter,
+        rng=random.Random(1),
+        sleep=sleep,
+        clock=lambda: 0.0,
+        plan_dest=lambda lat, lon, dlat, dlon, speed: [(lat, lon), (dlat, dlon)],
+    )
+    stopper.player = player
+
+    player.start("UDID", 35.0, 139.0, 36.0, waypoints=waypoints)
+    assert parked.wait(timeout=2.0)
+    status = player.status()
+    assert status["waypoints"] == [
+        {"lat": lat, "lon": lon} for lat, lon in waypoints
+    ]
+    assert status["destination"] == {"lat": 35.001, "lon": 139.0}
+
+    released.set()
+    wait_until_stopped(player)
+
+    positions = [(lat, lon) for _, lat, lon in setter.calls]
+    reached = [positions.index(point) for point in waypoints]
+    assert reached == sorted(reached)
+    assert player.status()["waypoints"] == []
+    assert player.status()["destination"] is None
+    assert player.status()["error"] is None
+
+
+def test_waypoint_route_loops_back_to_the_start_and_restarts():
+    # With loop set, a finished route walks back to the run's start
+    # point and then starts over from its first waypoint.
+    start = (35.0, 139.0)
+    waypoints = [(35.001, 139.0), (35.002, 139.0)]
+    setter = RecordingSetter()
+    stopper = StopAfter(80)
+    player = MovementSimulation(
+        set_position=setter,
+        rng=random.Random(1),
+        sleep=stopper,
+        clock=lambda: 0.0,
+        plan_dest=lambda lat, lon, dlat, dlon, speed: [(lat, lon), (dlat, dlon)],
+    )
+    stopper.player = player
+
+    player.start("UDID", start[0], start[1], 36.0, waypoints=waypoints, loop=True)
+    wait_until_stopped(player)
+
+    positions = [(lat, lon) for _, lat, lon in setter.calls]
+    last_stop = positions.index(waypoints[-1])
+    back_at_start = positions.index(start, last_stop + 1)
+    first_stop_again = positions.index(waypoints[0], back_at_start + 1)
+    assert last_stop < back_at_start < first_stop_again
+    assert player.status()["error"] is None
+
+
+def test_set_waypoints_replaces_the_route_live_during_an_active_run():
+    gate = GatedSleep()
+    player = MovementSimulation(
+        set_position=RecordingSetter(),
+        rng=random.Random(1),
+        sleep=gate,
+        clock=lambda: 0.0,
+        plan_dest=lambda lat, lon, dlat, dlon, speed: [(lat, lon), (dlat, dlon)],
+    )
+
+    player.start("UDID", 35.0, 139.0, 36.0, waypoints=[(35.01, 139.0)])
+    assert gate.entered.wait(timeout=2.0)
+
+    # A new route replaces the old one and is planned from right here.
+    player.set_waypoints([(35.05, 139.05), (35.06, 139.06)])
+    status = player.status()
+    assert status["destination"] == {"lat": 35.05, "lon": 139.05}
+    assert status["waypoints"] == [
+        {"lat": 35.05, "lon": 139.05},
+        {"lat": 35.06, "lon": 139.06},
+    ]
+    assert status["planned_path"][-1] == [35.05, 139.05]
+
+    # An empty route drops the destination and lets the run wander.
+    player.set_destination(None)
+    status = player.status()
+    assert status["destination"] is None
+    assert status["waypoints"] == []
+
+    player.request_stop()
+    gate.release.set()
+    wait_until_stopped(player)
+
+
+def test_clear_gpx_falls_back_to_planned_roads_during_an_active_run():
+    # An imported route in force can be dropped mid-run: the run keeps
+    # going on planned roads instead of ending at the last point.
+    plan_calls = []
+
+    def planner(latitude, longitude, rng, speed_kmh):
+        plan_calls.append((latitude, longitude))
+        return [(latitude, longitude), (latitude + 0.002, longitude)]
+
+    gate = GatedSleep()
+    player = MovementSimulation(
+        set_position=RecordingSetter(),
+        rng=random.Random(1),
+        sleep=gate,
+        clock=lambda: 0.0,
+        plan_leg=planner,
+    )
+
+    player.start(
+        "UDID", 35.0, 139.0, 36.0,
+        gpx_points=[(35.0, 139.0), (35.001, 139.0), (35.002, 139.0)],
+    )
+    assert gate.entered.wait(timeout=2.0)
+    assert plan_calls == []  # the imported route needs no planner
+
+    player.clear_gpx()
+    assert plan_calls == [(35.0, 139.0)]
+    assert player.status()["following_roads"] is True
+
+    player.request_stop()
+    gate.release.set()
+    wait_until_stopped(player)
 
 
 def test_pause_freezes_the_run_and_resume_continues():

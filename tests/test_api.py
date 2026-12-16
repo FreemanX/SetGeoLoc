@@ -396,6 +396,7 @@ def test_movement_simulation_status_before_any_run_is_idle(tmp_path):
             "paused": False,
             "planned_path": [],
             "destination": None,
+            "waypoints": [],
             "error": None,
         },
     }
@@ -999,6 +1000,52 @@ def test_start_movement_simulation_forwards_movement_options(tmp_path):
     }
 
 
+def test_start_movement_simulation_forwards_waypoints(tmp_path):
+    # A multi-stop route reaches the player as a list of tuples; an empty
+    # list is no route at all, so the default call shape is untouched.
+    movement_simulation = KwargsMovementSimulation()
+    api = make_api(tmp_path, movement_simulation=movement_simulation)
+    set_a_location(api, lat="35.0", lon="139.0")
+
+    result = api.start_movement_simulation(
+        UDID, "10", waypoints=[[35.001, 139.0], [35.002, 139.001]]
+    )
+
+    assert result["ok"] is True
+    assert movement_simulation.kwargs == {
+        "waypoints": [(35.001, 139.0), (35.002, 139.001)],
+    }
+
+    result = api.start_movement_simulation(UDID, "10", waypoints=[])
+
+    assert result["ok"] is True
+    assert movement_simulation.kwargs == {}
+
+
+def test_start_movement_simulation_rejects_bad_waypoints(tmp_path):
+    # A malformed, half-given or out-of-range waypoint fails the whole
+    # start; no run is begun with a partial route.
+    movement_simulation = KwargsMovementSimulation()
+    api = make_api(tmp_path, movement_simulation=movement_simulation)
+    set_a_location(api, lat="35.0", lon="139.0")
+
+    for waypoints in (
+        "35.0,139.0",
+        [[35.0]],
+        [["north", 139.0]],
+        [[35.0, 190.0]],
+        [[[35.0, 139.0]]],
+    ):
+        result = api.start_movement_simulation(UDID, "10", waypoints=waypoints)
+
+        assert result["ok"] is False, waypoints
+
+    assert "pair" in api.start_movement_simulation(
+        UDID, "10", waypoints=[[35.0]]
+    )["error"]
+    assert movement_simulation.kwargs is None
+
+
 def test_export_gpx_handles_string_dialog_result_on_macos(tmp_path, monkeypatch):
     import sys
     from types import SimpleNamespace
@@ -1231,6 +1278,42 @@ def test_live_movement_simulation_settings_endpoints(tmp_path):
     ]
 
 
+def test_live_waypoint_and_gpx_clear_endpoints(tmp_path):
+    # The route of an active run is replaced live, and an imported GPX
+    # route can be dropped without stopping the run.
+    class LiveFakeMovementSimulation(FakeMovementSimulation):
+        def set_waypoints(self, waypoints):
+            self.calls.append(("set_waypoints", waypoints))
+
+        def clear_gpx(self):
+            self.calls.append(("clear_gpx",))
+
+    movement_simulation = LiveFakeMovementSimulation()
+    api = make_api(tmp_path, movement_simulation=movement_simulation)
+
+    result = api.set_movement_simulation_waypoints(
+        [[35.001, 139.0], [35.002, 139.001]]
+    )
+
+    assert result["ok"] is True
+    assert result["data"] == movement_simulation.status_result
+    assert movement_simulation.calls == [
+        ("set_waypoints", [(35.001, 139.0), (35.002, 139.001)]),
+    ]
+
+    # An empty route clears it; a malformed one is refused and never
+    # reaches the player.
+    assert api.set_movement_simulation_waypoints([])["ok"] is True
+    assert api.set_movement_simulation_waypoints([[35.0]])["ok"] is False
+    assert api.clear_movement_simulation_gpx()["ok"] is True
+
+    assert movement_simulation.calls == [
+        ("set_waypoints", [(35.001, 139.0), (35.002, 139.001)]),
+        ("set_waypoints", []),
+        ("clear_gpx",),
+    ]
+
+
 # --- startup environment check -----------------------------------------
 
 def test_check_environment_reports_available(tmp_path):
@@ -1387,3 +1470,159 @@ def test_the_store_watcher_pushes_locations_changed(tmp_path, monkeypatch):
 
     assert not watcher.is_alive()
     assert api.check_environment()["data"]["push_enabled"] is False
+
+
+# --- saved locations import/export ---------------------------------------
+
+def test_import_locations_adds_new_records_and_reports_counts(tmp_path):
+    import json
+
+    api = make_api(tmp_path)
+    api.add_location("Tokyo", "35.6762", "139.6503")
+
+    result = api.import_locations(json.dumps([
+        {"name": "Tokyo", "latitude": 35.6762, "longitude": 139.6503},
+        {"name": "Dublin", "latitude": 53.3498, "longitude": -6.2603},
+        {"name": "Osaka", "latitude": 34.6812, "longitude": 135.5674},
+    ]))
+
+    assert result == {"ok": True, "data": {"added": 2, "skipped": 1}}
+    names = [r["name"] for r in api.list_locations()["data"]]
+    assert names == ["Tokyo", "Dublin", "Osaka"]
+
+
+def test_import_locations_rejects_empty_or_invalid_json(tmp_path):
+    api = make_api(tmp_path)
+
+    for text in ("", "   ", "{not json", "42", '"text"', "null"):
+        result = api.import_locations(text)
+        assert result["ok"] is False, text
+
+    assert api.list_locations()["data"] == []
+
+
+def test_import_locations_rejects_malformed_records_atomically(tmp_path):
+    import json
+
+    api = make_api(tmp_path)
+    api.add_location("Tokyo", "35.6762", "139.6503")
+
+    result = api.import_locations(json.dumps([
+        {"name": "Dublin", "latitude": 53.3498, "longitude": -6.2603},
+        {"name": "Nowhere", "latitude": 99.0, "longitude": 0.0},
+    ]))
+
+    assert result["ok"] is False
+    assert [r["name"] for r in api.list_locations()["data"]] == ["Tokyo"]
+
+
+def test_export_locations_writes_pretty_json(tmp_path):
+    import json
+
+    api = make_api(tmp_path)
+    api.add_location("Tokyo", "35.6762", "139.6503")
+    api.add_location("Dublin", "53.3498", "-6.2603")
+    target = tmp_path / "exported.json"
+
+    result = api.export_locations(path=target)
+
+    assert result["ok"] is True
+    assert result["data"] == {"path": str(target), "count": 2}
+    text = target.read_text(encoding="utf-8")
+    records = json.loads(text)
+    assert [r["name"] for r in records] == ["Tokyo", "Dublin"]
+    assert set(records[0]) == {"id", "name", "latitude", "longitude"}
+    # Pretty-printed with two-space indentation, ready to re-import.
+    assert text == json.dumps(records, indent=2)
+    assert '\n    "name"' in text
+
+
+def test_exported_locations_file_reimports_as_all_duplicates(tmp_path):
+    api = make_api(tmp_path)
+    api.add_location("Tokyo", "35.6762", "139.6503")
+    target = tmp_path / "export.json"
+
+    exported = api.export_locations(path=target)
+    result = api.import_locations(target.read_text(encoding="utf-8"))
+
+    assert exported["ok"] is True
+    assert result == {"ok": True, "data": {"added": 0, "skipped": 1}}
+
+
+def test_export_locations_fails_when_there_is_nothing_to_export(tmp_path):
+    api = make_api(tmp_path)
+
+    result = api.export_locations(path=tmp_path / "out.json")
+
+    assert result["ok"] is False
+    assert "No saved locations" in result["error"]
+
+
+def test_export_locations_handles_string_dialog_result_on_macos(tmp_path, monkeypatch):
+    import json
+    import sys
+    from types import SimpleNamespace
+
+    out = tmp_path / "dialog-locations.json"
+
+    class FakeWindow:
+        def create_file_dialog(self, *args, **kwargs):
+            # macOS Cocoa returns a plain string path.
+            return str(out)
+
+    monkeypatch.setitem(
+        sys.modules,
+        "webview",
+        SimpleNamespace(SAVE_DIALOG=1, windows=[FakeWindow()]),
+    )
+    api = make_api(tmp_path)
+    api.add_location("Tokyo", "35.6762", "139.6503")
+    result = api.export_locations()
+
+    assert result == {"ok": True, "data": {"path": str(out), "count": 1}}
+    assert json.loads(out.read_text(encoding="utf-8"))[0]["name"] == "Tokyo"
+
+
+def test_export_locations_accepts_a_tuple_dialog_result(tmp_path, monkeypatch):
+    import sys
+    from types import SimpleNamespace
+
+    out = tmp_path / "dialog-locations.json"
+
+    class FakeWindow:
+        def create_file_dialog(self, *args, **kwargs):
+            # Other platforms return a one-element tuple or list.
+            return (str(out),)
+
+    monkeypatch.setitem(
+        sys.modules,
+        "webview",
+        SimpleNamespace(SAVE_DIALOG=1, windows=[FakeWindow()]),
+    )
+    api = make_api(tmp_path)
+    api.add_location("Tokyo", "35.6762", "139.6503")
+    result = api.export_locations()
+
+    assert result == {"ok": True, "data": {"path": str(out), "count": 1}}
+    assert out.is_file()
+
+
+def test_export_locations_reports_a_cancelled_dialog(tmp_path, monkeypatch):
+    import sys
+    from types import SimpleNamespace
+
+    class FakeWindow:
+        def create_file_dialog(self, *args, **kwargs):
+            return None
+
+    monkeypatch.setitem(
+        sys.modules,
+        "webview",
+        SimpleNamespace(SAVE_DIALOG=1, windows=[FakeWindow()]),
+    )
+    api = make_api(tmp_path)
+    api.add_location("Tokyo", "35.6762", "139.6503")
+    result = api.export_locations()
+
+    assert result["ok"] is False
+    assert "cancelled" in result["error"]

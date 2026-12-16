@@ -99,6 +99,52 @@ class LocationStore:
                     return updated
             raise StoreError(f"Location {location_id!r} not found.")
 
+    def import_records(self, incoming):
+        """Validate a list of records and append the new ones in one write.
+
+        Each entry needs a name and lat/lon; ids are regenerated, so
+        imported records never collide with stored ones. Entries that
+        duplicate a stored record or an earlier imported entry (same
+        stripped name and float coordinates) are skipped. Raises
+        StoreError on malformed input, without writing anything.
+        """
+        if not isinstance(incoming, list):
+            raise StoreError("Import data must be a list of locations.")
+        prepared = []
+        for entry in incoming:
+            if not isinstance(entry, dict):
+                raise StoreError("Each imported location must be an object.")
+            name = entry.get("name")
+            latitude = entry.get("latitude")
+            longitude = entry.get("longitude")
+            _validate(name, latitude, longitude)
+            prepared.append((name.strip(), float(latitude), float(longitude)))
+        with self._lock:
+            records = self._load()
+            seen = {
+                (record["name"].strip(),
+                 float(record["latitude"]), float(record["longitude"]))
+                for record in records
+            }
+            added = 0
+            skipped = 0
+            for name, latitude, longitude in prepared:
+                key = (name, latitude, longitude)
+                if key in seen:
+                    skipped += 1
+                    continue
+                seen.add(key)
+                records.append({
+                    "id": uuid.uuid4().hex,
+                    "name": name,
+                    "latitude": latitude,
+                    "longitude": longitude,
+                })
+                added += 1
+            if added:
+                self._save(records)
+        return {"added": added, "skipped": skipped}
+
     def change_token(self):
         """A value that changes whenever the file content changes.
 

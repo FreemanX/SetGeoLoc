@@ -182,3 +182,92 @@ def test_save_leaves_no_temp_files(tmp_path):
     store = LocationStore(tmp_path / "locations.json")
     store.add("Tokyo", 35.6762, 139.6503)
     assert [p.name for p in tmp_path.iterdir()] == ["locations.json"]
+
+
+def test_import_records_appends_valid_records_with_fresh_ids(tmp_path):
+    path = tmp_path / "locations.json"
+    store = LocationStore(path)
+    existing = store.add("Tokyo", 35.6762, 139.6503)
+
+    result = store.import_records([
+        {"name": "  Dublin  ", "latitude": 53.3498, "longitude": -6.2603},
+        # An id from the file is ignored: imported ids are regenerated.
+        {"id": existing["id"], "name": "Osaka", "latitude": 34.6812,
+         "longitude": 135.5674},
+    ])
+
+    assert result == {"added": 2, "skipped": 0}
+    records = store.list()
+    assert [r["name"] for r in records] == ["Tokyo", "Dublin", "Osaka"]
+    assert len({r["id"] for r in records}) == 3
+    assert all(r["id"] != existing["id"] for r in records[1:])
+    assert LocationStore(path).list() == records
+
+
+def test_import_records_skips_duplicates_in_store_and_within_the_list(tmp_path):
+    store = LocationStore(tmp_path / "locations.json")
+    store.add("Tokyo", 35.6762, 139.6503)
+
+    result = store.import_records([
+        # Whitespace and an identical repeat do not make new locations.
+        {"name": " Tokyo ", "latitude": 35.6762, "longitude": 139.6503},
+        {"name": "Tokyo", "latitude": 35.6762, "longitude": 139.6503},
+        # A repeated new entry is imported once.
+        {"name": "Dublin", "latitude": 53.3498, "longitude": -6.2603},
+        {"name": "Dublin", "latitude": 53.3498, "longitude": -6.2603},
+    ])
+
+    assert result == {"added": 1, "skipped": 3}
+    assert [r["name"] for r in store.list()] == ["Tokyo", "Dublin"]
+
+
+def test_import_records_of_an_empty_list_changes_nothing(tmp_path):
+    path = tmp_path / "locations.json"
+    store = LocationStore(path)
+    store.add("Tokyo", 35.6762, 139.6503)
+    before = store.list()
+
+    assert store.import_records([]) == {"added": 0, "skipped": 0}
+    assert store.list() == before
+    assert [p.name for p in tmp_path.iterdir()] == ["locations.json"]
+
+
+@pytest.mark.parametrize("incoming", [
+    "not a list",
+    {"name": "Tokyo", "latitude": 35.6762, "longitude": 139.6503},
+    None,
+    42,
+])
+def test_import_records_rejects_non_list_input(tmp_path, incoming):
+    store = LocationStore(tmp_path / "locations.json")
+    store.add("Tokyo", 35.6762, 139.6503)
+
+    with pytest.raises(StoreError):
+        store.import_records(incoming)
+
+    assert len(store.list()) == 1
+
+
+@pytest.mark.parametrize("entry", [
+    "Tokyo",                                       # not an object
+    [],                                            # not an object
+    {"latitude": 35.6762, "longitude": 139.6503},  # no name
+    {"name": "   ", "latitude": 35.6762, "longitude": 139.6503},
+    {"name": "X", "latitude": 99.0, "longitude": 0.0},
+    {"name": "X", "latitude": "35.6762", "longitude": 0.0},
+    {"name": "X", "latitude": 35.6762},            # no longitude
+])
+def test_import_records_rejects_malformed_entries_without_partial_writes(tmp_path, entry):
+    path = tmp_path / "locations.json"
+    store = LocationStore(path)
+    store.add("Tokyo", 35.6762, 139.6503)
+
+    with pytest.raises(StoreError):
+        # A valid entry before the bad one must not be written either.
+        store.import_records([
+            {"name": "Dublin", "latitude": 53.3498, "longitude": -6.2603},
+            entry,
+        ])
+
+    assert [r["name"] for r in store.list()] == ["Tokyo"]
+    assert LocationStore(path).list() == store.list()

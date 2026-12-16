@@ -1920,3 +1920,420 @@ def test_export_gpx_tracks_the_device_trail():
     assert "movementNatural" in js
     assert "movementDrift" in js
     assert "routingUrl" in js
+
+
+# Chunk 1 of the GPX and route polish: an imported route shows on the
+# map before the run starts and can be dropped again, and a run can carry
+# several waypoints, each drawn as a numbered marker.
+
+MAP_FIXTURES = (
+    "function classListSpy() {\n"
+    "  const set = new Set(['hidden']);\n"
+    "  return {add: function (c) { set.add(c); },\n"
+    "    remove: function (c) { set.delete(c); },\n"
+    "    toggle: function (c, on) {\n"
+    "      if (on) { set.add(c); } else { set.delete(c); } },\n"
+    "    contains: function (c) { return set.has(c); }};\n"
+    "}\n"
+    "const markers = [];\n"
+    "const lines = [];\n"
+    "const removed = [];\n"
+    "const fitted = [];\n"
+    "L.marker = function (latlng, opts) {\n"
+    "  return {latlng: latlng, opts: opts, addTo: function () { return this; }};\n"
+    "};\n"
+    "L.divIcon = function (opts) { return opts; };\n"
+    "L.latLngBounds = function (points) { return {points: points.slice()}; };\n"
+    "L.polyline = function (points, opts) {\n"
+    "  const line = {points: points.slice(), opts: opts,\n"
+    "    setLatLngs: function (pts) { line.points = pts.slice(); },\n"
+    "    addTo: function () { return line; }};\n"
+    "  lines.push(line);\n"
+    "  return line;\n"
+    "};\n"
+    "map.removeLayer = function (layer) { removed.push(layer); };\n"
+    "map.fitBounds = function (bounds) { fitted.push(bounds.points); };\n"
+    "waypointLayer = {clearLayers: function () { markers.length = 0; },\n"
+    "  addLayer: function (m) { markers.push(m); }};\n"
+)
+
+
+def test_route_waypoints_draw_numbered_markers_and_a_preview_line():
+    statements = (
+        js_page()
+        + MAP_FIXTURES
+        + "const destEl = el();\n"
+        + "const destBtn = el();\n"
+        + "const addBtn = el({classList: classListSpy()});\n"
+        + "const clearBtn = el({classList: classListSpy()});\n"
+        + "elements['movement-dest'] = destEl;\n"
+        + "elements['movement-dest-button'] = destBtn;\n"
+        + "elements['movement-add-waypoint-button'] = addBtn;\n"
+        + "elements['movement-clear-dest-button'] = clearBtn;\n"
+        + "state.searchPin = {name: null, latitude: 35.01, longitude: 139.01};\n"
+        + "onAddWaypointClick();\n"
+        + "const oneStop = {\n"
+        + "  waypoints: state.runWaypoints,\n"
+        + "  hint: destEl.textContent,\n"
+        + "  markers: markers.length,\n"
+        + "  preview: routePreview,\n"
+        + "};\n"
+        + "state.searchPin = {name: null, latitude: 35.02, longitude: 139.02};\n"
+        + "onAddWaypointClick();\n"
+        + "const twoStops = {\n"
+        + "  waypoints: state.runWaypoints,\n"
+        + "  destination: state.runDestination,\n"
+        + "  hint: destEl.textContent,\n"
+        + "  destButton: destBtn.textContent,\n"
+        + "  addHidden: addBtn.classList.contains('hidden'),\n"
+        + "  clearHidden: clearBtn.classList.contains('hidden'),\n"
+        + "  markers: markers.map(function (m) {\n"
+        + "    return {at: m.latlng, cls: m.opts.icon.className,\n"
+        + "      label: m.opts.icon.html};\n"
+        + "  }),\n"
+        + "  preview: lines.length === 1 ? lines[0].points : null,\n"
+        + "  previewClass: lines.length === 1 ? lines[0].opts.className : null,\n"
+        + "};\n"
+        + "clearRunRoute();\n"
+        + "const cleared = {\n"
+        + "  waypoints: state.runWaypoints,\n"
+        + "  destination: state.runDestination,\n"
+        + "  hint: destEl.textContent,\n"
+        + "  destButton: destBtn.textContent,\n"
+        + "  clearHidden: clearBtn.classList.contains('hidden'),\n"
+        + "  markers: markers.length,\n"
+        + "  preview: routePreview,\n"
+        + "};\n"
+        + "console.log(JSON.stringify({oneStop: oneStop, twoStops: twoStops,\n"
+        + "  cleared: cleared}));"
+    )
+    result = run_app_js(statements)
+    one = result["oneStop"]
+    # A single stop stays a destination: no preview line yet, and the
+    # route controls appear only once there is something to clear.
+    assert one["waypoints"] == [{"latitude": 35.01, "longitude": 139.01}]
+    assert one["hint"] == "Destination: 35.0100, 139.0100"
+    assert one["markers"] == 1
+    assert one["preview"] is None
+    two = result["twoStops"]
+    assert two["waypoints"] == [
+        {"latitude": 35.01, "longitude": 139.01},
+        {"latitude": 35.02, "longitude": 139.02},
+    ]
+    # The destination is the last stop of the route.
+    assert two["destination"] == {"latitude": 35.02, "longitude": 139.02}
+    assert two["hint"] == ("Waypoints: 35.0100, 139.0100 > "
+                           "35.0200, 139.0200")
+    assert two["destButton"] == "Clear destination"
+    assert two["addHidden"] is False
+    assert two["clearHidden"] is False
+    # Each stop gets its own numbered marker, and a thin line joins them.
+    assert two["markers"] == [
+        {"at": [35.01, 139.01], "cls": "map-marker waypoint", "label": "1"},
+        {"at": [35.02, 139.02], "cls": "map-marker waypoint", "label": "2"},
+    ]
+    assert two["preview"] == [[35.01, 139.01], [35.02, 139.02]]
+    assert two["previewClass"] == "route-preview"
+    cleared = result["cleared"]
+    assert cleared == {
+        "waypoints": [],
+        "destination": None,
+        "hint": "No destination: free roam.",
+        "destButton": "Use pinned point as destination",
+        "clearHidden": True,
+        "markers": 0,
+        "preview": None,
+    }
+
+
+def test_route_waypoints_need_a_pinned_point():
+    statements = (
+        js_page()
+        + MAP_FIXTURES
+        + "onAddWaypointClick();\n"
+        + "console.log(JSON.stringify({\n"
+        + "  waypoints: state.runWaypoints,\n"
+        + "  status: logLatest()}));"
+    )
+    result = run_app_js(statements)
+    assert result["waypoints"] == []
+    assert result["status"] == "Pin a point first (search or click the map)."
+
+
+def test_gpx_route_previews_on_the_map_and_can_be_cleared():
+    statements = (
+        js_page()
+        + MAP_FIXTURES
+        + "const clearBtn = el({classList: classListSpy()});\n"
+        + "const gpxStatus = el();\n"
+        + "elements['movement-clear-gpx'] = clearBtn;\n"
+        + "elements['movement-gpx-status'] = gpxStatus;\n"
+        + "previewGpxRoute([[35.0, 139.0], [35.001, 139.001]]);\n"
+        + "clearBtn.classList.remove('hidden');\n"
+        + "state.gpxPoints = [[35.0, 139.0], [35.001, 139.001]];\n"
+        + "const previewed = {\n"
+        + "  lines: lines.length,\n"
+        + "  cls: lines.length === 1 ? lines[0].opts.className : null,\n"
+        + "  fitted: fitted.length === 1 ? fitted[0] : null,\n"
+        + "};\n"
+        + "clearGpxRoute();\n"
+        + "const cleared = {\n"
+        + "  points: state.gpxPoints,\n"
+        + "  hidden: clearBtn.classList.contains('hidden'),\n"
+        + "  status: gpxStatus.textContent,\n"
+        + "  route: plannedRoute === null,\n"
+        + "  removed: removed.length,\n"
+        + "};\n"
+        + "console.log(JSON.stringify({previewed: previewed,\n"
+        + "  cleared: cleared}));"
+    )
+    result = run_app_js(statements)
+    previewed = result["previewed"]
+    # The imported route draws at once and the map zooms to it.
+    assert previewed["lines"] == 1
+    assert previewed["cls"] == "planned-route"
+    assert previewed["fitted"] == [[35.0, 139.0], [35.001, 139.001]]
+    cleared = result["cleared"]
+    assert cleared == {
+        "points": None,
+        "hidden": True,
+        "status": "",
+        "route": True,
+        "removed": 1,
+    }
+
+
+def test_reached_waypoints_drop_off_while_the_run_moves():
+    statements = (
+        js_page()
+        + MAP_FIXTURES
+        + "setRunWaypoints([{latitude: 35.001, longitude: 139.0},\n"
+        + "  {latitude: 35.002, longitude: 139.001}]);\n"
+        + "const before = state.runWaypoints.length;\n"
+        + "syncRunWaypoints({waypoints: [{lat: 35.002, lon: 139.001}]});\n"
+        + "const after = state.runWaypoints;\n"
+        + "syncRunWaypoints({waypoints: []});\n"
+        + "const finished = state.runWaypoints;\n"
+        + "syncRunWaypoints({});\n"
+        + "console.log(JSON.stringify({before: before, after: after,\n"
+        + "  finished: finished, unchanged: state.runWaypoints}));"
+    )
+    result = run_app_js(statements)
+    assert result["before"] == 2
+    # The backend reports only the stops still ahead; the map follows.
+    assert result["after"] == [{"latitude": 35.002, "longitude": 139.001}]
+    assert result["finished"] == []
+    # A status without the key leaves the route alone.
+    assert result["unchanged"] == []
+
+
+def test_start_movement_simulation_sends_the_route_as_waypoints():
+    statements = (
+        js_page("'movement-speed': el({value: '10'}),\n"
+                "  'movement-loop': el({checked: false}),\n"
+                "  'movement-natural': el({checked: false}),\n"
+                "  'movement-drift': el({checked: false})")
+        + "const calls = [];\n"
+        + "state.devices = [{name: 'iPhone', udid: 'UDID'}];\n"
+        + "state.selectedUdid = 'UDID';\n"
+        + "window.pywebview = {api: {start_movement_simulation: function () {\n"
+        + "  calls.push(Array.prototype.slice.call(arguments));\n"
+        + "  return Promise.resolve({ok: true, data: {running: false}});\n"
+        + "  }}};\n"
+        + "state.runWaypoints = [{latitude: 35.01, longitude: 139.01}];\n"
+        + "startMovementSimulation();\n"
+        + "state.runWaypoints = [{latitude: 35.01, longitude: 139.01},\n"
+        + "  {latitude: 35.02, longitude: 139.02}];\n"
+        + "startMovementSimulation();\n"
+        + "setTimeout(function () {\n"
+        + "  console.log(JSON.stringify({calls: calls}));\n"
+        + "}, 0);"
+    )
+    result = run_app_js(statements)
+    one, two = result["calls"]
+    # One stop stays the plain destination arguments; several travel as
+    # a waypoint list in the ninth position.
+    assert one[2] == "35.01"
+    assert one[3] == "139.01"
+    assert one[8] is None
+    assert two[2] is None
+    assert two[3] is None
+    assert two[8] == [[35.01, 139.01], [35.02, 139.02]]
+
+
+def test_index_has_route_and_gpx_clear_controls():
+    html = (WEB_DIR / "index.html").read_text(encoding="utf-8")
+    assert 'id="movement-clear-gpx"' in html
+    assert 'id="movement-add-waypoint-button"' in html
+    assert 'id="movement-clear-dest-button"' in html
+    assert ">Clear GPX<" in html
+    assert ">Add waypoint<" in html
+    assert ">Clear route<" in html
+
+
+def test_style_has_waypoint_marker_and_route_preview_rules():
+    css = (WEB_DIR / "style.css").read_text(encoding="utf-8")
+    assert ".map-marker.waypoint {" in css
+    assert ".route-preview {" in css
+
+
+# --- Section 3: saved locations import/export ---
+
+def test_index_has_locations_header_with_import_and_export():
+    html = (WEB_DIR / "index.html").read_text(encoding="utf-8")
+    assert 'class="locations-header"' in html
+    assert '<h2 class="panel-title">Saved locations</h2>' in html
+    assert 'id="import-locations"' in html
+    # Export starts disabled: the library is empty until a location
+    # is saved or imported.
+    assert 'id="export-locations" type="button" disabled' in html
+    assert html.index('id="import-locations"') < html.index('id="export-locations"')
+    assert 'id="locations-file-input"' in html
+    assert 'accept=".json,application/json"' in html
+    assert 'class="hidden"' in html
+
+
+def test_style_has_locations_header_rules():
+    css = (WEB_DIR / "style.css").read_text(encoding="utf-8")
+    assert ".locations-header {" in css
+    assert ".locations-header-actions {" in css
+
+
+def test_locations_controls_are_wired_in_init():
+    js = (WEB_DIR / "app.js").read_text(encoding="utf-8")
+    wiring = js[js.index("function init()"):]
+    assert (
+        "byId('import-locations').addEventListener('click', "
+        "onImportLocationsClick)" in wiring
+    )
+    assert (
+        "byId('locations-file-input').addEventListener('change', "
+        "onLocationsFileChosen)" in wiring
+    )
+    assert (
+        "byId('export-locations').addEventListener('click', "
+        "onExportLocationsClick)" in wiring
+    )
+
+
+def test_export_locations_button_needs_saved_locations():
+    statements = (
+        js_page()
+        + "const btn = {id: 'export-locations', dataset: {},\n"
+        + "  disabled: true};\n"
+        + "document.querySelectorAll = function () { return [btn]; };\n"
+        + "state.locations = [];\n"
+        + "updateActionState();\n"
+        + "const empty = btn.disabled;\n"
+        + "state.locations = [{id: 'a', name: 'A', latitude: 1,\n"
+        + "  longitude: 2}];\n"
+        + "updateActionState();\n"
+        + "const withRows = btn.disabled;\n"
+        + "state.busy = true;\n"
+        + "updateActionState();\n"
+        + "const busy = btn.disabled;\n"
+        + "console.log(JSON.stringify({\n"
+        + "  empty: empty, withRows: withRows, busy: busy}));"
+    )
+    result = run_app_js(statements)
+    assert result == {"empty": True, "withRows": False, "busy": True}
+
+
+def test_locations_import_reports_counts_and_reloads():
+    statements = (
+        js_page("'locations-file-input': el({\n"
+                "  files: [{name: 'locations.json'}], value: 'stale'})")
+        + "global.FileReader = function () {\n"
+        + "  this.readAsText = function () {\n"
+        + "    this.result = '[{\"name\": \"Dublin\", \"latitude\": 53.3, "
+        "\"longitude\": -6.3}]';\n"
+        + "    this.onload();\n"
+        + "  };\n"
+        + "};\n"
+        + "const calls = [];\n"
+        + "window.pywebview = {api: {\n"
+        + "  import_locations: function (text) {\n"
+        + "    calls.push(text);\n"
+        + "    return Promise.resolve({ok: true, data: {\n"
+        + "      added: 2, skipped: 1}});\n"
+        + "  },\n"
+        + "  list_locations: function () {\n"
+        + "    return Promise.resolve({ok: true, data: []});\n"
+        + "  }}};\n"
+        + "onLocationsFileChosen();\n"
+        + "setTimeout(function () {\n"
+        + "  console.log(JSON.stringify({\n"
+        + "    calls: calls, status: logLatest(),\n"
+        + "    cleared: byId('locations-file-input').value}));\n"
+        + "}, 0);"
+    )
+    result = run_app_js(statements)
+    assert result["calls"] == [
+        '[{"name": "Dublin", "latitude": 53.3, "longitude": -6.3}]'
+    ]
+    assert result["status"] == "Imported 2 location(s), skipped 1 duplicate(s)."
+    assert result["cleared"] == ""
+
+
+def test_locations_import_reports_the_plain_count_without_duplicates():
+    statements = (
+        js_page("'locations-file-input': el({files: [{name: 'l.json'}]})")
+        + "global.FileReader = function () {\n"
+        + "  this.readAsText = function () {\n"
+        + "    this.result = '[]';\n"
+        + "    this.onload();\n"
+        + "  };\n"
+        + "};\n"
+        + "window.pywebview = {api: {\n"
+        + "  import_locations: function () {\n"
+        + "    return Promise.resolve({ok: true, data: {\n"
+        + "      added: 3, skipped: 0}});\n"
+        + "  },\n"
+        + "  list_locations: function () {\n"
+        + "    return Promise.resolve({ok: true, data: []});\n"
+        + "  }}};\n"
+        + "onLocationsFileChosen();\n"
+        + "setTimeout(function () {\n"
+        + "  console.log(JSON.stringify({status: logLatest()}));\n"
+        + "}, 0);"
+    )
+    result = run_app_js(statements)
+    assert result["status"] == "Imported 3 location(s)."
+
+
+def test_locations_import_reports_a_backend_failure():
+    statements = (
+        js_page("'locations-file-input': el({files: [{name: 'l.json'}]})")
+        + "global.FileReader = function () {\n"
+        + "  this.readAsText = function () {\n"
+        + "    this.result = 'not json';\n"
+        + "    this.onload();\n"
+        + "  };\n"
+        + "};\n"
+        + "window.pywebview = {api: {\n"
+        + "  import_locations: function () {\n"
+        + "    return Promise.resolve({ok: false, error: 'bad JSON'});\n"
+        + "  }}};\n"
+        + "onLocationsFileChosen();\n"
+        + "setTimeout(function () {\n"
+        + "  console.log(JSON.stringify({status: logLatest()}));\n"
+        + "}, 0);"
+    )
+    result = run_app_js(statements)
+    assert result["status"] == "Import failed: bad JSON"
+
+
+def test_locations_export_logs_the_saved_path():
+    statements = (
+        js_page()
+        + "window.pywebview = {api: {export_locations: function () {\n"
+        + "  return Promise.resolve({ok: true, data: {\n"
+        + "    path: '/tmp/locations.json', count: 3}});\n"
+        + "}}};\n"
+        + "onExportLocationsClick();\n"
+        + "setTimeout(function () {\n"
+        + "  console.log(JSON.stringify({status: logLatest()}));\n"
+        + "}, 0);"
+    )
+    result = run_app_js(statements)
+    assert result["status"] == "Locations exported: /tmp/locations.json"

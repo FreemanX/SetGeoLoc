@@ -72,6 +72,27 @@ def _gpx_coordinates(points):
     return coordinates
 
 
+def _waypoint_coordinates(points):
+    """Normalize bridge waypoints to validated (lat, lon) float tuples.
+
+    Raises StoreError on malformed, non-finite or out-of-range input. A
+    single waypoint is allowed: it is a route of one.
+    """
+    if not isinstance(points, (list, tuple)):
+        raise StoreError("Waypoints must be a list of pairs.")
+    coordinates = []
+    for point in points:
+        if isinstance(point, str):
+            raise StoreError("Waypoints must be pairs, not strings.")
+        if not isinstance(point, (list, tuple)) or len(point) != 2:
+            raise StoreError("Waypoint must be a [latitude, longitude] pair.")
+        latitude = _to_float(point[0], "Waypoint latitude")
+        longitude = _to_float(point[1], "Waypoint longitude")
+        validate_coordinates(latitude, longitude)
+        coordinates.append((latitude, longitude))
+    return coordinates
+
+
 # --- Nominatim place search -------------------------------------------
 
 NOMINATIM_SEARCH_URL = "https://nominatim.openstreetmap.org/search"
@@ -286,6 +307,61 @@ class Api:
         except Exception as exc:
             return _fail(exc)
 
+    def import_locations(self, json_text):
+        """Import saved locations from JSON text, skipping duplicates.
+
+        The text must hold a list of {name, latitude, longitude}
+        records; entries that duplicate a stored record or repeat an
+        earlier imported one are skipped and the rest are appended in
+        one write. Returns the added and skipped counts.
+        """
+        try:
+            if not isinstance(json_text, str) or not json_text.strip():
+                return _fail("The import file is empty.")
+            try:
+                records = json.loads(json_text)
+            except json.JSONDecodeError:
+                return _fail("The import file is not valid JSON.")
+            return _ok(self._store.import_records(records))
+        except Exception as exc:
+            return _fail(exc)
+
+    def export_locations(self, path=None):
+        """Write all saved locations to a JSON file.
+
+        With path (tests), the file is written directly; without it, a
+        native save dialog picks the location. Returns the saved path
+        and the record count.
+        """
+        try:
+            records = self._store.list()
+            if not records:
+                return _fail("No saved locations to export.")
+            text = json.dumps(records, indent=2)
+            if path is not None:
+                target = Path(path)
+                target.write_text(text, encoding="utf-8")
+                return _ok({"path": str(target), "count": len(records)})
+            import webview
+            windows = getattr(webview, "windows", None) or []
+            if not windows:
+                return _fail("No open window to show the save dialog.")
+            chosen = windows[0].create_file_dialog(
+                webview.SAVE_DIALOG,
+                save_filename="locations.json",
+                file_types=("JSON files (*.json)",),
+            )
+            if not chosen:
+                return _fail("Locations export cancelled.")
+            # macOS Cocoa returns a plain string; other platforms a
+            # one-element tuple or list.
+            selected = chosen if isinstance(chosen, str) else chosen[0]
+            target = Path(selected)
+            target.write_text(text, encoding="utf-8")
+            return _ok({"path": str(target), "count": len(records)})
+        except Exception as exc:
+            return _fail(exc)
+
     def _on_log_window_closed(self):
         self._log_window = None
 
@@ -432,14 +508,15 @@ class Api:
 
     def start_movement_simulation(self, udid, speed_kmh, dest_latitude=None,
                        dest_longitude=None, loop=False, natural_motion=False,
-                       stationary_drift=False, gpx_points=None):
+                       stationary_drift=False, gpx_points=None, waypoints=None):
         """Start the movement simulation from the last applied position.
 
         There is no start-from argument on purpose: devicectl cannot report
         the device's active simulation or real GPS position, so the only
         meaningful start is the position this app set last. With a
-        destination, the run follows planned roads toward it and stops on
-        arrival (or loops back to the start when loop is set).
+        destination, or a list of waypoints, the run follows planned roads
+        through them and keeps moving once the route is done (or loops
+        back to the start when loop is set).
 
         natural_motion adds per-step speed variation and brief pauses at
         sharp turns; stationary_drift keeps the device wandering near the
@@ -465,6 +542,9 @@ class Api:
             gpx = None
             if gpx_points is not None:
                 gpx = _gpx_coordinates(gpx_points)
+            route = None
+            if waypoints:
+                route = _waypoint_coordinates(waypoints)
             latitude, longitude = last_applied
             with self._position_lock:
                 self._accept_sim_position = True
@@ -481,6 +561,8 @@ class Api:
                 options["stationary_drift"] = True
             if gpx is not None:
                 options["gpx_points"] = gpx
+            if route:
+                options["waypoints"] = route
             self._movement_simulation.start(udid, latitude, longitude, speed, **options)
             return _ok(self._movement_simulation.status())
         except Exception as exc:
@@ -525,6 +607,23 @@ class Api:
                 validate_coordinates(dest_lat, dest_lon)
                 dest = (dest_lat, dest_lon)
             self._movement_simulation.set_destination(dest)
+            return _ok(self._movement_simulation.status())
+        except Exception as exc:
+            return _fail(exc)
+
+    def set_movement_simulation_waypoints(self, waypoints):
+        """Replace the active run's route live; an empty list drops it."""
+        try:
+            route = _waypoint_coordinates(waypoints or [])
+            self._movement_simulation.set_waypoints(route)
+            return _ok(self._movement_simulation.status())
+        except Exception as exc:
+            return _fail(exc)
+
+    def clear_movement_simulation_gpx(self):
+        """Drop the imported GPX route on an active run and replan."""
+        try:
+            self._movement_simulation.clear_gpx()
             return _ok(self._movement_simulation.status())
         except Exception as exc:
             return _fail(exc)
