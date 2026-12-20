@@ -66,25 +66,50 @@ SIMULATOR = make_device(
 class FakeRunner:
     """Records argv and imitates devicectl: JSON goes to the --json-output path."""
 
-    def __init__(self, payload=None, returncode=0, stderr="", error=None):
+    def __init__(self, payload=None, returncode=0, stderr="", error=None,
+                 details_payload=None, details_returncode=0,
+                 details_stderr=""):
         self.calls = []
         self.payload = payload
         self.returncode = returncode
         self.stderr = stderr
         self.error = error
+        self.details_payload = details_payload
+        self.details_returncode = details_returncode
+        self.details_stderr = details_stderr
 
     def __call__(self, argv):
         self.calls.append(list(argv))
         if self.error is not None:
             raise self.error
-        if self.payload is not None and "--json-output" in argv:
+        is_details = "details" in argv
+        payload = self.details_payload if is_details else self.payload
+        if payload is not None and "--json-output" in argv:
             out_path = Path(argv[argv.index("--json-output") + 1])
-            out_path.write_text(json.dumps(self.payload), encoding="utf-8")
+            out_path.write_text(json.dumps(payload), encoding="utf-8")
+        if is_details:
+            return subprocess.CompletedProcess(
+                argv, self.details_returncode, "", self.details_stderr
+            )
         return subprocess.CompletedProcess(argv, self.returncode, "", self.stderr)
 
 
 def devices_payload(*devices):
     return {"info": {"outcome": "success"}, "result": {"devices": list(devices)}}
+
+
+def details_payload(connection_state):
+    return {
+        "result": {
+            "properties": {
+                "connection": {
+                    "state": connection_state,
+                    "pairingState": "paired",
+                },
+                "state": {"name": "Test iPhone", "bootState": "booted"},
+            }
+        }
+    }
 
 
 def test_list_devices_normalizes_a_physical_device():
@@ -114,6 +139,78 @@ def test_list_devices_marks_simulators():
 
     assert devices[0]["simulator"] is True
     assert devices[0]["connection_state"] == "disconnected"
+
+
+def test_list_devices_probes_live_state_for_a_booted_physical_device():
+    listed_disconnected = make_device(
+        identifier="9DBA2BE1-9689-5597-A686-9B3F0634588F",
+        name="Test iPhone",
+        udid="00008110-0123456789ABCDEF",
+        connection_state="disconnected",
+    )
+    runner = FakeRunner(
+        payload=devices_payload(listed_disconnected),
+        details_payload=details_payload("connected"),
+    )
+
+    devices = devicectl.list_devices(runner=runner)
+
+    assert devices[0]["connection_state"] == "connected"
+    probe = runner.calls[1]
+    assert probe[:7] == [
+        "xcrun", "devicectl", "device", "info", "details",
+        "--device", "00008110-0123456789ABCDEF",
+    ]
+
+
+def test_list_devices_live_probe_overrides_a_stale_connected_state():
+    runner = FakeRunner(
+        payload=devices_payload(PHYSICAL),
+        details_payload=details_payload("disconnected"),
+    )
+
+    devices = devicectl.list_devices(runner=runner)
+
+    assert devices[0]["connection_state"] == "disconnected"
+
+
+def test_list_devices_keeps_listed_state_when_live_probe_fails():
+    listed_disconnected = make_device(
+        identifier="ID-1",
+        name="Test iPhone",
+        udid="00008110-0123456789ABCDEF",
+        connection_state="disconnected",
+    )
+    runner = FakeRunner(
+        payload=devices_payload(listed_disconnected),
+        details_returncode=1,
+        details_stderr="ERROR: device not found",
+    )
+
+    devices = devicectl.list_devices(runner=runner)
+
+    assert devices[0]["connection_state"] == "disconnected"
+
+
+def test_list_devices_skips_live_probe_for_a_booted_simulator():
+    booted_sim = make_device(
+        identifier="1C9B254F-C8F9-452F-9054-BD42984B17F3",
+        name="iPhone 17 Pro Max",
+        udid="1C9B254F-C8F9-452F-9054-BD42984B17F3",
+        boot_state="booted",
+        visibility="simulators",
+        connection_state="disconnected",
+        reality="simulated",
+    )
+    runner = FakeRunner(
+        payload=devices_payload(booted_sim),
+        details_payload=details_payload("connected"),
+    )
+
+    devices = devicectl.list_devices(runner=runner)
+
+    assert devices[0]["connection_state"] == "disconnected"
+    assert len(runner.calls) == 1
 
 
 def test_list_devices_flags_simulator_by_visibility_class_alone():

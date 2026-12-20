@@ -13,6 +13,7 @@ from pathlib import Path
 
 COMMAND_TIMEOUT_SECONDS = 30
 CANCEL_GRACE_SECONDS = 2.0
+LIVE_PROBE_TIMEOUT_SECONDS = 5
 
 
 class DeviceCtlError(RuntimeError):
@@ -174,25 +175,65 @@ def check_available(runner=_run):
     return True, None
 
 
+def _run_json(argv, runner):
+    """Run a devicectl command that writes JSON to --json-output."""
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        out_path = Path(tmp_dir) / "output.json"
+        full_argv = list(argv) + ["--json-output", str(out_path)]
+        _run_checked(full_argv, _resolve(runner))
+        try:
+            return json.loads(out_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            raise DeviceCtlError(f"could not read devicectl output: {exc}") from exc
+
+
+def _live_connection_state(udid, runner):
+    """Return a device's live connection state, or None when unreadable.
+
+    list devices reports a cached tunnel state: a paired, attached device
+    shows "disconnected" until a CoreDevice tunnel is open. device info
+    details opens a tunnel and reports the real state.
+    """
+    argv = [
+        "xcrun", "devicectl", "device", "info", "details",
+        "--device", udid,
+        "--timeout", str(LIVE_PROBE_TIMEOUT_SECONDS),
+    ]
+    try:
+        payload = _run_json(argv, runner)
+    except DeviceCtlError:
+        return None
+    if not isinstance(payload, dict):
+        return None
+    result = payload.get("result")
+    if not isinstance(result, dict):
+        return None
+    properties = result.get("properties")
+    if not isinstance(properties, dict):
+        return None
+    connection = properties.get("connection")
+    if not isinstance(connection, dict):
+        return None
+    return connection.get("state") or None
+
+
 def list_devices(runner=_run):
     """Return the devices devicectl knows about, as plain dicts.
 
     Each dict has: udid, name, model, product_type, platform, os_version,
     connection_state, boot_state, simulator.
     """
-    with tempfile.TemporaryDirectory() as tmp_dir:
-        out_path = Path(tmp_dir) / "devices.json"
-        argv = [
-            "xcrun", "devicectl", "list", "devices",
-            "--json-output", str(out_path),
-        ]
-        _run_checked(argv, _resolve(runner))
-        try:
-            payload = json.loads(out_path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError) as exc:
-            raise DeviceCtlError(f"could not read devicectl output: {exc}") from exc
+    payload = _run_json(["xcrun", "devicectl", "list", "devices"], runner)
     raw_devices = (payload.get("result") or {}).get("devices") or []
-    return [_device_entry(raw) for raw in raw_devices]
+    devices = [_device_entry(raw) for raw in raw_devices]
+    for device in devices:
+        if (device["simulator"] or device["boot_state"] != "booted"
+                or not device["udid"]):
+            continue
+        state = _live_connection_state(device["udid"], runner)
+        if state:
+            device["connection_state"] = state
+    return devices
 
 
 def _device_entry(raw):
