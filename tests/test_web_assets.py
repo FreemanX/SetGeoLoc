@@ -505,6 +505,7 @@ def js_page(overrides=""):
         + "\n};\n"
         "var document = {\n"
         "  getElementById: function (id) { return elements[id] || el(); },\n"
+        "  querySelector: function () { return null; },\n"
         "  querySelectorAll: function () { return []; },\n"
         "  addEventListener: function () {},\n"
         "  createElement: function () { return el(); },\n"
@@ -2649,6 +2650,143 @@ def test_without_query_locations_the_table_lists_and_pager_shows_one_page():
     assert result["info"] == "Page 1 of 1 (2)"
     assert result["prev"] is True
     assert result["next"] is True
+
+
+# The device scan can block for seconds in the live-connection probe, so
+# startup must not chain the locations load after it: the table and map
+# come up immediately, and only the device list waits.
+
+def test_startup_loads_locations_before_the_device_scan_finishes():
+    statements = (
+        js_page(TABLE_STUB + ",\n  'location-filter': el(),\n  "
+                + PAGER_ELEMENTS)
+        + QUERY_MAP_STUBS
+        # initMap needs the full Leaflet API, which this harness does not
+        # stub: the map is irrelevant to the startup ordering under test.
+        + "initMap = function () {};\n"
+        + "global.setInterval = function () { return 0; };\n"
+        + "global.clearInterval = function () {};\n"
+        + "let resolveDevices;\n"
+        + "const listCalls = [];\n"
+        + "window.pywebview = {api: {\n"
+        + "  list_locations: function () {\n"
+        + "    listCalls.push('list_locations');\n"
+        + "    return Promise.resolve({ok: true, data: [" + LOC_ROW_A + "]});\n"
+        + "  },\n"
+        + "  list_devices: function () {\n"
+        + "    return new Promise(function (resolve) {\n"
+        + "      resolveDevices = resolve;\n"
+        + "    });\n"
+        + "  },\n"
+        + "  device_position: function () {\n"
+        + "    return Promise.resolve({ok: true, data: null});\n"
+        + "  }}};\n"
+        + "init();\n"
+        + "setTimeout(function () {\n"
+        + "  const beforeResolve = {\n"
+        + "    listCalls: listCalls.slice(),\n"
+        + "    rows: byId('location-table').rows.length,\n"
+        + "    busy: state.busy,\n"
+        + "    devicesPending: typeof resolveDevices === 'function'};\n"
+        + "  resolveDevices({ok: true, data: []});\n"
+        + "  setTimeout(function () {\n"
+        + "    console.log(JSON.stringify({beforeResolve: beforeResolve,\n"
+        + "      deviceStatus: logLatest()}));\n"
+        + "  }, 0);\n"
+        + "}, 0);"
+    )
+    result = run_app_js(statements)
+    before = result["beforeResolve"]
+    assert before["devicesPending"] is True
+    assert before["listCalls"] == ["list_locations"]
+    assert before["rows"] == 1
+    # The slow scan must not freeze the UI: no busy state while pending.
+    assert before["busy"] is False
+    # The result status still reports the finished scan.
+    assert result["deviceStatus"] == (
+        "No devices found. Connect an iPhone and press Refresh.")
+
+
+# Startup runs the scan bare, without runBusy, so nothing else refreshes
+# the action state when the scan finishes. The scan itself must: a device
+# found at startup has to enable the device-scoped buttons, or the UI
+# stays frozen even though the locations load is no longer blocked.
+
+def test_startup_enables_device_buttons_after_the_device_scan():
+    statements = (
+        js_page(TABLE_STUB + ",\n  'location-filter': el(),\n  "
+                + PAGER_ELEMENTS)
+        + QUERY_MAP_STUBS
+        + "initMap = function () {};\n"
+        + "global.setInterval = function () { return 0; };\n"
+        + "global.clearInterval = function () {};\n"
+        # updateActionState only sees what querySelectorAll returns: a
+        # single device-scoped button stands in for the real page.
+        + "const deviceButton = el({id: 'clear-location',\n"
+        + "  dataset: {needsDevice: 'true'}});\n"
+        + "document.querySelectorAll = function () {"
+        + " return [deviceButton]; };\n"
+        + "let resolveDevices;\n"
+        + "const listCalls = [];\n"
+        + "window.pywebview = {api: {\n"
+        + "  list_locations: function () {\n"
+        + "    listCalls.push('list_locations');\n"
+        + "    return Promise.resolve({ok: true, data: [" + LOC_ROW_A + "]});\n"
+        + "  },\n"
+        + "  list_devices: function () {\n"
+        + "    return new Promise(function (resolve) {\n"
+        + "      resolveDevices = resolve;\n"
+        + "    });\n"
+        + "  },\n"
+        + "  device_position: function () {\n"
+        + "    return Promise.resolve({ok: true, data: null});\n"
+        + "  }}};\n"
+        + "init();\n"
+        + "setTimeout(function () {\n"
+        + "  const beforeScan = {\n"
+        + "    disabled: deviceButton.disabled,\n"
+        + "    selectedUdid: state.selectedUdid,\n"
+        + "    listCalls: listCalls.slice()};\n"
+        + "  resolveDevices({ok: true, data: [\n"
+        + "    {udid: 'U1', name: 'iPhone', boot_state: 'booted',\n"
+        + "      connection_state: 'connected'}]});\n"
+        + "  setTimeout(function () {\n"
+        + "    console.log(JSON.stringify({beforeScan: beforeScan,\n"
+        + "      afterScan: {disabled: deviceButton.disabled,\n"
+        + "        selectedUdid: state.selectedUdid,\n"
+        + "        status: logLatest()}}));\n"
+        + "  }, 0);\n"
+        + "}, 0);"
+    )
+    result = run_app_js(statements)
+    before = result["beforeScan"]
+    after = result["afterScan"]
+    # The locations load already ran while the scan was still pending.
+    assert before["listCalls"] == ["list_locations"]
+    # No device is selected yet, so its button stays disabled.
+    assert before["disabled"] is True
+    # The scan found a device: it becomes the selection and its buttons
+    # must enable without a user-pressed Refresh.
+    assert after["selectedUdid"] == "U1"
+    assert after["disabled"] is False
+    # The finished scan still reports its result in the log.
+    assert after["status"] == "1 device(s) found."
+
+
+# The scan's error branch is the only feedback when list_devices fails.
+
+def test_scan_devices_reports_a_failed_scan_in_the_log():
+    statements = (
+        js_page()
+        + "window.pywebview = {api: {list_devices: function () {\n"
+        + "  return Promise.resolve({ok: false, error: 'boom'});\n"
+        + "}}};\n"
+        + "scanDevices().then(function () {\n"
+        + "  console.log(JSON.stringify({status: logLatest()}));\n"
+        + "});"
+    )
+    result = run_app_js(statements)
+    assert result["status"] == "Could not list devices: boom"
 
 
 def test_index_has_the_locations_pager():

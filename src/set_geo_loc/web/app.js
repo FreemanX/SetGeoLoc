@@ -225,24 +225,27 @@ function renderDevices() {
     select.appendChild(option);
     select.disabled = true;
     state.selectedUdid = null;
-    return;
+  } else {
+    select.disabled = false;
+    const ordered = sortDevices(state.devices);
+    ordered.forEach(function (device) {
+      const option = document.createElement('option');
+      option.value = device.udid;
+      option.textContent = deviceLabel(device);
+      select.appendChild(option);
+    });
+    const stillThere = state.devices.some(function (d) {
+      return d.udid === state.selectedUdid;
+    });
+    // Every device-scoped button (Clear included) stays disabled without a
+    // selection, so the first (most usable) device is picked until the
+    // user chooses one.
+    if (!stillThere) state.selectedUdid = ordered[0].udid;
+    select.value = state.selectedUdid || '';
   }
-  select.disabled = false;
-  const ordered = sortDevices(state.devices);
-  ordered.forEach(function (device) {
-    const option = document.createElement('option');
-    option.value = device.udid;
-    option.textContent = deviceLabel(device);
-    select.appendChild(option);
-  });
-  const stillThere = state.devices.some(function (d) {
-    return d.udid === state.selectedUdid;
-  });
-  // Every device-scoped button (Clear included) stays disabled without a
-  // selection, so the first (most usable) device is picked until the
-  // user chooses one.
-  if (!stillThere) state.selectedUdid = ordered[0].udid;
-  select.value = state.selectedUdid || '';
+  // Selecting a device gates the device-scoped buttons. Startup runs the
+  // scan without runBusy, so nothing else refreshes them after the scan.
+  updateActionState();
 }
 
 function selectedDevice() {
@@ -282,25 +285,31 @@ function checkEnvironment() {
   });
 }
 
+// The scan itself: the Refresh button wraps it in runBusy, while startup
+// runs it bare so the rest of the UI stays live during the slow probe.
+function scanDevices() {
+  return call('list_devices').then(function (result) {
+    if (!result.ok) {
+      state.devices = [];
+      renderDevices();
+      setStatus('Could not list devices: ' + result.error, 'error');
+      return;
+    }
+    state.devices = result.data;
+    renderDevices();
+    if (!state.devices.length) {
+      setStatus('No devices found. Connect an iPhone and press Refresh.', 'info');
+    } else {
+      setStatus(state.devices.length + ' device(s) found.', 'success');
+    }
+  });
+}
+
+// User-initiated refresh: the busy state and its message are the
+// button's contract, so they stay here, not in scanDevices.
 function refreshDevices() {
   setStatus('Looking for devices...', 'info');
-  return runBusy(function () {
-    return call('list_devices').then(function (result) {
-      if (!result.ok) {
-        state.devices = [];
-        renderDevices();
-        setStatus('Could not list devices: ' + result.error, 'error');
-        return;
-      }
-      state.devices = result.data;
-      renderDevices();
-      if (!state.devices.length) {
-        setStatus('No devices found. Connect an iPhone and press Refresh.', 'info');
-      } else {
-        setStatus(state.devices.length + ' device(s) found.', 'success');
-      }
-    });
-  });
+  return runBusy(scanDevices);
 }
 
 // --- locations --------------------------------------------------------
@@ -2311,7 +2320,12 @@ function init() {
   movementPollTimer = setInterval(pollMovementSimulationStatus, 1000);
   storeWatchTimer = setInterval(watchStoreChanges, 2000);
   checkEnvironment();
-  refreshDevices().then(reloadLocations).then(refreshDevicePosition);
+  // The locations load does not wait for the device scan: the scan can
+  // block for seconds in the live-connection probe, and the table and
+  // map should be usable right away. refreshDevicePosition still needs
+  // the scan's selected device, so it stays chained after it.
+  reloadLocations();
+  scanDevices().then(refreshDevicePosition);
 }
 
 // Picks up edits made outside the app (the file was changed by hand or by
