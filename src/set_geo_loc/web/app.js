@@ -285,9 +285,12 @@ function checkEnvironment() {
   });
 }
 
-// The scan itself: the Refresh button wraps it in runBusy, while startup
-// runs it bare so the rest of the UI stays live during the slow probe.
+// The scan itself announces its start, so both the Refresh button and
+// startup show the wait; the busy state is the button's contract and
+// stays in refreshDevices. Startup runs the scan bare so the rest of the
+// UI stays live during the slow probe.
 function scanDevices() {
+  setStatus('Looking for devices...', 'info');
   return call('list_devices').then(function (result) {
     if (!result.ok) {
       state.devices = [];
@@ -305,10 +308,9 @@ function scanDevices() {
   });
 }
 
-// User-initiated refresh: the busy state and its message are the
-// button's contract, so they stay here, not in scanDevices.
+// User-initiated refresh: the busy state is the button's contract, so it
+// stays here, not in scanDevices.
 function refreshDevices() {
-  setStatus('Looking for devices...', 'info');
   return runBusy(scanDevices);
 }
 

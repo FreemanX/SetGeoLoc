@@ -2707,6 +2707,48 @@ def test_startup_loads_locations_before_the_device_scan_finishes():
         "No devices found. Connect an iPhone and press Refresh.")
 
 
+# Startup must announce the scan while it is still pending: the live
+# connection probe can take seconds, and the log panel is the app's only
+# channel to say what it is doing.
+
+def test_startup_announces_the_device_scan_before_it_finishes():
+    statements = (
+        js_page(TABLE_STUB + ",\n  " + PAGER_ELEMENTS)
+        + QUERY_MAP_STUBS
+        + "initMap = function () {};\n"
+        + "global.setInterval = function () { return 0; };\n"
+        + "global.clearInterval = function () {};\n"
+        + "let resolveDevices;\n"
+        + "window.pywebview = {api: {\n"
+        + "  list_locations: function () {\n"
+        + "    return Promise.resolve({ok: true, data: [" + LOC_ROW_A + "]});\n"
+        + "  },\n"
+        + "  list_devices: function () {\n"
+        + "    return new Promise(function (resolve) {\n"
+        + "      resolveDevices = resolve;\n"
+        + "    });\n"
+        + "  },\n"
+        + "  device_position: function () {\n"
+        + "    return Promise.resolve({ok: true, data: null});\n"
+        + "  }}};\n"
+        + "init();\n"
+        + "setTimeout(function () {\n"
+        + "  const pending = logLatest();\n"
+        + "  resolveDevices({ok: true, data: []});\n"
+        + "  setTimeout(function () {\n"
+        + "    console.log(JSON.stringify({pending: pending,\n"
+        + "      finished: logLatest()}));\n"
+        + "  }, 0);\n"
+        + "}, 0);"
+    )
+    result = run_app_js(statements)
+    # Before the scan resolves the panel announces the wait...
+    assert result["pending"] == "Looking for devices..."
+    # ...and the finished scan replaces it with the result.
+    assert result["finished"] == (
+        "No devices found. Connect an iPhone and press Refresh.")
+
+
 # Startup runs the scan bare, without runBusy, so nothing else refreshes
 # the action state when the scan finishes. The scan itself must: a device
 # found at startup has to enable the device-scoped buttons, or the UI
