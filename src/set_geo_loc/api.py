@@ -297,14 +297,18 @@ class Api:
         back empty with the real totals.
         """
         try:
+            moment = self._now()
             result = self._store.query(
                 filter_text=filter_text,
                 sort_key=sort_key,
                 sort_ascending=sort_ascending,
                 page=page,
                 page_size=page_size,
+                now=moment,
             )
-            result["items"] = [self._with_local_time(r) for r in result["items"]]
+            result["items"] = [
+                self._with_local_time(r, now=moment) for r in result["items"]
+            ]
             return _ok(result)
         except Exception as exc:
             return _fail(exc)
@@ -842,12 +846,13 @@ class Api:
                 return record
         raise StoreError(f"Location {location_id!r} not found.")
 
-    def _with_local_time(self, record):
+    def _with_local_time(self, record, now=None):
         # A record from the store already carries its timezone; the lookup
         # is a fallback for a record built here, not yet saved.
         tz_name = (
             record["timezone"] if "timezone" in record
             else self._tz_lookup(record["latitude"], record["longitude"])
         )
-        info = timezones.local_time_info(tz_name, now=self._now())
+        moment = now if now is not None else self._now()
+        info = timezones.local_time_info(tz_name, now=moment)
         return {**record, **info}

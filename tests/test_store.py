@@ -1,6 +1,7 @@
 """Tests for the saved-location store: validation, add/remove, persistence,
 SQL filtering and sorting, pagination, and the move off the JSON file."""
 
+from datetime import datetime, timezone
 import json
 import sqlite3
 
@@ -522,6 +523,43 @@ def test_query_sorts_by_timezone_and_keeps_no_zone_last(tmp_path):
     # A point with no zone stays last in both directions.
     assert names(store.query(sort_key="timezone", sort_ascending=False)) == [
         "Paris", "Tokyo", "Ocean",
+    ]
+
+
+def test_query_sorts_by_local_time_respecting_dst_and_keeps_no_zone_last(tmp_path):
+    zones = {
+        0.0: None,
+        139.6503: "Asia/Tokyo",
+        -6.2603: "Europe/Dublin",
+        -21.9426: "Atlantic/Reykjavik",
+        -74.0060: "America/New_York",
+    }
+    store = make_store(
+        tmp_path / "locations.db",
+        tz_lookup=lambda latitude, longitude: zones[longitude],
+    )
+    store.add("Ocean", 0.0, 0.0)
+    store.add("Tokyo", 35.6762, 139.6503)
+    store.add("Dublin", 53.3498, -6.2603)
+    store.add("Reykjavik", 64.1466, -21.9426)
+    store.add("New York", 40.7128, -74.0060)
+
+    winter = datetime(2025, 1, 15, 12, 0, 0, tzinfo=timezone.utc)
+    summer = datetime(2025, 7, 15, 12, 0, 0, tzinfo=timezone.utc)
+
+    # Winter: Dublin and Reykjavik tie at UTC+0, broken by seq.
+    assert names(store.query(sort_key="local_time", now=winter)) == [
+        "New York", "Dublin", "Reykjavik", "Tokyo", "Ocean",
+    ]
+    assert names(store.query(sort_key="local_time", sort_ascending=False, now=winter)) == [
+        "Tokyo", "Dublin", "Reykjavik", "New York", "Ocean",
+    ]
+    # Summer: Dublin moves to UTC+1 and sorts after Reykjavik (UTC+0).
+    assert names(store.query(sort_key="local_time", now=summer)) == [
+        "New York", "Reykjavik", "Dublin", "Tokyo", "Ocean",
+    ]
+    assert names(store.query(sort_key="local_time", sort_ascending=False, now=summer)) == [
+        "Tokyo", "Dublin", "Reykjavik", "New York", "Ocean",
     ]
 
 

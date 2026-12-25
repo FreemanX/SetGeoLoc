@@ -2868,3 +2868,49 @@ def test_pager_controls_are_wired_in_init():
         in wiring
     assert "byId('page-size').addEventListener('change', onPageSizeChange)" \
         in wiring
+
+
+def test_local_time_header_is_sortable_and_persisted():
+    html = (WEB_DIR / "index.html").read_text(encoding="utf-8")
+    assert (
+        '<th class="col-clock"><button type="button" class="sort-header" '
+        'data-sort="local_time">Local time</button></th>'
+    ) in html
+
+    statements = (
+        js_page(PAGER_ELEMENTS)
+        + QUERY_API_STUB
+        + QUERY_MAP_STUBS
+        + "global.localStorage = {\n"
+        + "  data: {},\n"
+        + "  getItem: function (key) {\n"
+        + "    return Object.prototype.hasOwnProperty.call(this.data, key)\n"
+        + "      ? this.data[key] : null; },\n"
+        + "  setItem: function (key, value) { this.data[key] = value; }};\n"
+        + "localStorage.setItem('set-geo-loc-prefs',\n"
+        + "  JSON.stringify({sortKey: 'local_time', sortAscending: false}));\n"
+        + "applyPrefs();\n"
+        + "const restored = [state.sortKey, state.sortAscending];\n"
+        + "state.page = 2;\n"
+        + "toggleSort('local_time');\n"
+        + "state.locations = [\n"
+        + "  {id: '1', name: 'Ocean', utc_offset_minutes: null},\n"
+        + "  {id: '2', name: 'Tokyo', utc_offset_minutes: 540},\n"
+        + "  {id: '3', name: 'New York', utc_offset_minutes: -300},\n"
+        + "  {id: '4', name: 'Dublin', utc_offset_minutes: 0},\n"
+        + "];\n"
+        + "state.sortKey = 'local_time';\n"
+        + "state.sortAscending = true;\n"
+        + "const asc = sortedLocations().map(function (l) { return l.name; });\n"
+        + "state.sortAscending = false;\n"
+        + "const desc = sortedLocations().map(function (l) { return l.name; });\n"
+        + "setTimeout(function () {\n"
+        + "  console.log(JSON.stringify({\n"
+        + "    restored: restored, queries: queries, asc: asc, desc: desc}));\n"
+        + "}, 0);"
+    )
+    result = run_app_js(statements)
+    assert result["restored"] == ["local_time", False]
+    assert result["queries"] == [["", "local_time", True, 1, 25]]
+    assert result["asc"] == ["New York", "Dublin", "Tokyo", "Ocean"]
+    assert result["desc"] == ["Tokyo", "Dublin", "New York", "Ocean"]

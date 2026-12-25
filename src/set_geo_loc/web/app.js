@@ -353,9 +353,16 @@ function visibleLocations() {
 function sortedLocations() {
   if (!state.sortKey) return state.locations;
   const key = state.sortKey;
+  const field = key === 'local_time' ? 'utc_offset_minutes' : key;
   const direction = state.sortAscending ? 1 : -1;
   return state.locations.slice().sort(function (a, b) {
-    return direction * compareBy(a, b, key);
+    const va = a[field];
+    const vb = b[field];
+    // Missing values sort last in both directions, matching SQLite.
+    if (va == null && vb == null) return 0;
+    if (va == null) return 1;
+    if (vb == null) return -1;
+    return direction * compareBy(a, b, field);
   });
 }
 
@@ -2227,7 +2234,7 @@ function onAnyClick(event) {
 
 function applyPrefs() {
   const prefs = loadPrefs();
-  if (prefs.sortKey && ['name', 'latitude', 'longitude', 'timezone']
+  if (prefs.sortKey && ['name', 'latitude', 'longitude', 'timezone', 'local_time']
       .indexOf(prefs.sortKey) !== -1) {
     state.sortKey = prefs.sortKey;
     state.sortAscending = prefs.sortAscending !== false;

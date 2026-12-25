@@ -40,6 +40,7 @@ SORT_COLUMNS = {
     "latitude": "latitude",
     "longitude": "longitude",
     "timezone": "timezone COLLATE NOCASE",
+    "local_time": "_tz_offset(timezone)",
 }
 
 _SCHEMA = """
@@ -111,6 +112,16 @@ def _like_pattern(text):
     return f"%{escaped}%"
 
 
+def _tz_offset_minutes(tz_name, now):
+    """UTC offset in minutes for an IANA timezone at now, or None if unavailable."""
+    if not tz_name:
+        return None
+    try:
+        return timezones.local_time_info(tz_name, now=now)["utc_offset_minutes"]
+    except Exception:
+        return None
+
+
 def _order_by(sort_key, ascending):
     """The ORDER BY expression for a whitelisted sort key.
 
@@ -122,8 +133,13 @@ def _order_by(sort_key, ascending):
     if column is None:
         return "seq ASC"
     direction = "ASC" if ascending else "DESC"
-    # An open ocean point has no timezone; it sorts last in both directions.
-    nulls_last = "timezone IS NULL, " if sort_key == "timezone" else ""
+    # Locations with no timezone (or unresolvable offset) sort last either way.
+    if sort_key == "timezone":
+        nulls_last = "timezone IS NULL, "
+    elif sort_key == "local_time":
+        nulls_last = "_tz_offset(timezone) IS NULL, "
+    else:
+        nulls_last = ""
     return f"{nulls_last}{column} {direction}, seq ASC"
 
 
@@ -269,7 +285,7 @@ class LocationStore:
             return self._write(append)
 
     def query(self, filter_text="", sort_key=None, sort_ascending=True,
-              page=1, page_size=DEFAULT_PAGE_SIZE):
+              page=1, page_size=DEFAULT_PAGE_SIZE, now=None):
         """Return one page of locations, filtered and sorted by SQL.
 
         The filter matches the name or the timezone, case-insensitively,
@@ -296,6 +312,16 @@ class LocationStore:
         )
 
         def fetch(conn):
+            if sort_key == "local_time":
+                moment = now if now is not None else timezones.default_now()
+                cache = {}
+
+                def offset_of(tz_name):
+                    if tz_name not in cache:
+                        cache[tz_name] = _tz_offset_minutes(tz_name, moment)
+                    return cache[tz_name]
+
+                conn.create_function("_tz_offset", 1, offset_of, deterministic=True)
             total = conn.execute(count_sql, parameters).fetchone()[0]
             total_pages = max(1, math.ceil(total / page_size))
             current = min(page, total_pages)

@@ -198,6 +198,30 @@ def test_query_locations_unknown_timezone_uses_fallback(tmp_path):
     assert record["local_time"] is None
 
 
+def test_query_locations_sorts_by_local_time(tmp_path):
+    zones = {
+        0.0: None,
+        139.6503: "Asia/Tokyo",
+        -6.2603: "Europe/Dublin",
+        -74.0060: "America/New_York",
+    }
+    api = make_api(tmp_path, tz_lookup=lambda lat, lon: zones[lon])
+    api.add_location("Ocean", "0", "0")
+    api.add_location("Tokyo", "35.6762", "139.6503")
+    api.add_location("Dublin", "53.3498", "-6.2603")
+    api.add_location("New York", "40.7128", "-74.0060")
+
+    asc = api.query_locations(sort_key="local_time", sort_ascending=True)
+    desc = api.query_locations(sort_key="local_time", sort_ascending=False)
+
+    assert [r["name"] for r in asc["data"]["items"]] == [
+        "New York", "Dublin", "Tokyo", "Ocean",
+    ]
+    assert [r["name"] for r in desc["data"]["items"]] == [
+        "Tokyo", "Dublin", "New York", "Ocean",
+    ]
+
+
 def test_reads_reuse_the_timezone_the_store_resolved(tmp_path):
     calls = []
 
