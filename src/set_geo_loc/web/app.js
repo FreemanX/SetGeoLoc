@@ -692,6 +692,7 @@ function reloadLocations() {
       state.sortAscending, state.page, state.pageSize
     ).then(function (result) {
       if (!result.ok) {
+        scrollTableOnReload = false;
         setStatus('Could not load locations: ' + result.error, 'error');
         return;
       }
@@ -740,11 +741,23 @@ function finishLocationReload() {
     state.lastAppliedId = null;
   }
   renderLocations();
+  if (scrollTableOnReload) {
+    scrollTableOnReload = false;
+    scrollTableToTop();
+  }
   renderPager();
   renderMarkers();
   updateActionState();
   tickClocks();
   syncStoreToken();
+}
+
+let scrollTableOnReload = false;
+
+function scrollTableToTop() {
+  const scroller = document.querySelector &&
+    document.querySelector('.table-scroll');
+  if (scroller) scroller.scrollTop = 0;
 }
 
 // The filter box is a server-side query now: every keystroke asks the
@@ -763,6 +776,7 @@ function onLocationFilterInput() {
 function onPagePrevClick() {
   if (state.page > 1) {
     state.page -= 1;
+    scrollTableOnReload = true;
     reloadLocations();
   }
 }
@@ -770,6 +784,7 @@ function onPagePrevClick() {
 function onPageNextClick() {
   if (state.page < state.totalPages) {
     state.page += 1;
+    scrollTableOnReload = true;
     reloadLocations();
   }
 }
@@ -777,6 +792,7 @@ function onPageNextClick() {
 function onPageSizeChange() {
   state.pageSize = Number(byId('page-size').value);
   state.page = 1;
+  scrollTableOnReload = true;
   savePrefs({ pageSize: state.pageSize });
   reloadLocations();
 }

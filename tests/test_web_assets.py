@@ -2914,3 +2914,44 @@ def test_local_time_header_is_sortable_and_persisted():
     assert result["queries"] == [["", "local_time", True, 1, 25]]
     assert result["asc"] == ["New York", "Dublin", "Tokyo", "Ocean"]
     assert result["desc"] == ["Tokyo", "Dublin", "New York", "Ocean"]
+
+
+def test_paging_scrolls_table_back_to_top_after_refresh():
+    statements = (
+        js_page(PAGER_ELEMENTS)
+        + QUERY_API_STUB
+        + QUERY_MAP_STUBS
+        + "const scroller = {scrollTop: 320};\n"
+        + "document.querySelector = function (sel) {\n"
+        + "  return sel === '.table-scroll' ? scroller : null; };\n"
+        + "state.page = 1;\n"
+        + "state.totalPages = 3;\n"
+        + "reloadLocations();\n"
+        + "setTimeout(function () {\n"
+        + "  const afterPlainReload = scroller.scrollTop;\n"
+        + "  onPageNextClick();\n"
+        + "  setTimeout(function () {\n"
+        + "    const afterNext = scroller.scrollTop;\n"
+        + "    scroller.scrollTop = 240;\n"
+        + "    onPagePrevClick();\n"
+        + "    setTimeout(function () {\n"
+        + "      const afterPrev = scroller.scrollTop;\n"
+        + "      scroller.scrollTop = 180;\n"
+        + "      byId('page-size').value = '50';\n"
+        + "      onPageSizeChange();\n"
+        + "      setTimeout(function () {\n"
+        + "        console.log(JSON.stringify({\n"
+        + "          afterPlainReload: afterPlainReload,\n"
+        + "          afterNext: afterNext,\n"
+        + "          afterPrev: afterPrev,\n"
+        + "          afterPageSize: scroller.scrollTop}));\n"
+        + "      }, 0);\n"
+        + "    }, 0);\n"
+        + "  }, 0);\n"
+        + "}, 0);"
+    )
+    result = run_app_js(statements)
+    assert result["afterPlainReload"] == 320
+    assert result["afterNext"] == 0
+    assert result["afterPrev"] == 0
+    assert result["afterPageSize"] == 0
