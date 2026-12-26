@@ -135,6 +135,36 @@ function removeRunWaypoint(index) {
   }
 }
 
+// Move a waypoint to a new position in the route, so a multi-stop run
+// can be reordered from the map without rebuilding it.
+
+function reorderRunWaypoint(fromIndex, toIndex) {
+  const length = state.runWaypoints.length;
+  if (fromIndex < 0 || fromIndex >= length ||
+      toIndex < 0 || toIndex >= length ||
+      fromIndex === toIndex) {
+    return;
+  }
+  const next = state.runWaypoints.slice();
+  const moved = next.splice(fromIndex, 1)[0];
+  next.splice(toIndex, 0, moved);
+  setRunWaypoints(next);
+  reportRouteChange('Waypoint order updated.');
+}
+
+// Route draw mode: while it is on, a map click appends a waypoint
+// instead of pinning a search result.
+
+function toggleRouteDrawMode() {
+  state.routeDrawMode = !state.routeDrawMode;
+  if (typeof updateMapRouteControl === 'function') {
+    updateMapRouteControl();
+  }
+  setStatus(state.routeDrawMode
+    ? 'Route draw mode on: click map to add waypoints.'
+    : 'Route draw mode off.', 'info');
+}
+
 // Send the route to an active run, so the device follows it from here
 // on instead of waiting for the next start.
 
@@ -170,6 +200,7 @@ function renderRunRoute() {
   byId('movement-clear-dest-button').classList.toggle('hidden', count === 0);
   updateReverseRouteVisibility();
   renderWaypointMarkers();
+  updateMapRouteControl();
 }
 
 // The reverse button appears once a route has two or more points: a

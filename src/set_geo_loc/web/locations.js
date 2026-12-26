@@ -701,48 +701,95 @@ function onFilterClearClick() {
 
 // --- tags and favorites filter bar ------------------------------------
 
-// One chip per active filter, plus one per tag in use. Hidden while the
-// library is empty and no filter is active.
+// The favorite chips live in the toolbar beside the filter input when
+// the page provides #fav-filter-controls; the tag chips stay in their
+// own bar. A minimal stub (or an older page) hands out a detached node
+// for ids it does not define, so the toolbar control is only used when
+// the document really holds it; otherwise the favorite chips fall back
+// into the tag bar, which then behaves exactly as before.
+
+function favFilterControls() {
+  const controls = byId('fav-filter-controls');
+  return controls && controls.isConnected === true ? controls : null;
+}
+
+function favoriteFilterChip() {
+  const chip = document.createElement('button');
+  chip.type = 'button';
+  chip.className = 'filter-chip' + (state.favoritesOnly ? ' active' : '');
+  chip.dataset.filter = 'favorites';
+  chip.textContent = '★ Favorites';
+  chip.setAttribute('aria-pressed', state.favoritesOnly ? 'true' : 'false');
+  return chip;
+}
+
+function pinFirstFilterChip() {
+  const chip = document.createElement('button');
+  chip.type = 'button';
+  chip.className = 'filter-chip' + (state.favoritesFirst ? ' active' : '');
+  chip.dataset.action = 'favorites-first';
+  chip.textContent = 'Pin ★ first';
+  chip.setAttribute('aria-pressed', state.favoritesFirst ? 'true' : 'false');
+  return chip;
+}
+
+function tagFilterChip(tag) {
+  const chip = document.createElement('button');
+  chip.type = 'button';
+  chip.className = 'filter-chip tag-chip' +
+    (state.activeTag === tag ? ' active' : '');
+  chip.dataset.tag = tag;
+  chip.textContent = tag;
+  chip.setAttribute('aria-pressed', state.activeTag === tag ? 'true' : 'false');
+  return chip;
+}
 
 function renderTagFilterBar() {
   const bar = byId('tag-filter-bar');
+  const favControls = favFilterControls();
+  const hasLocations = state.totalLocations > 0 || state.locations.length > 0;
+  const favActive = Boolean(state.favoritesOnly || state.favoritesFirst);
+
+  if (favControls) {
+    favControls.textContent = '';
+    // The favorite controls stay reachable whenever there is something
+    // to filter; with nothing saved and no favorite filter on, the
+    // whole toolbar row collapses.
+    if (hasLocations || favActive) {
+      favControls.classList.remove('hidden');
+      favControls.appendChild(favoriteFilterChip());
+      favControls.appendChild(pinFirstFilterChip());
+    } else {
+      favControls.classList.add('hidden');
+    }
+  }
+
   if (!bar) return;
   bar.textContent = '';
-  const hasLocations = state.totalLocations > 0 || state.locations.length > 0;
-  const anyActive = Boolean(
-    state.favoritesOnly || state.favoritesFirst || state.activeTag
-  );
-  if (!hasLocations && !state.allTags.length && !anyActive) {
-    bar.classList.add('hidden');
-    return;
+
+  if (favControls) {
+    // The tag bar now carries only tag chips, so it disappears
+    // completely when no tags are in use and saves a full row.
+    if (!state.allTags.length) {
+      bar.classList.add('hidden');
+      return;
+    }
+    bar.classList.remove('hidden');
+  } else {
+    // No toolbar host: favorites and tags share the tag bar, which
+    // hides while the library is empty and no filter is active.
+    const anyActive = favActive || Boolean(state.activeTag);
+    if (!hasLocations && !state.allTags.length && !anyActive) {
+      bar.classList.add('hidden');
+      return;
+    }
+    bar.classList.remove('hidden');
+    bar.appendChild(favoriteFilterChip());
+    bar.appendChild(pinFirstFilterChip());
   }
-  bar.classList.remove('hidden');
-
-  const favorites = document.createElement('button');
-  favorites.type = 'button';
-  favorites.className = 'filter-chip' + (state.favoritesOnly ? ' active' : '');
-  favorites.dataset.filter = 'favorites';
-  favorites.textContent = '★ Favorites';
-  favorites.setAttribute('aria-pressed', state.favoritesOnly ? 'true' : 'false');
-  bar.appendChild(favorites);
-
-  const pinFirst = document.createElement('button');
-  pinFirst.type = 'button';
-  pinFirst.className = 'filter-chip' + (state.favoritesFirst ? ' active' : '');
-  pinFirst.dataset.action = 'favorites-first';
-  pinFirst.textContent = 'Pin ★ first';
-  pinFirst.setAttribute('aria-pressed', state.favoritesFirst ? 'true' : 'false');
-  bar.appendChild(pinFirst);
 
   state.allTags.forEach(function (tag) {
-    const chip = document.createElement('button');
-    chip.type = 'button';
-    chip.className = 'filter-chip tag-chip' +
-      (state.activeTag === tag ? ' active' : '');
-    chip.dataset.tag = tag;
-    chip.textContent = tag;
-    chip.setAttribute('aria-pressed', state.activeTag === tag ? 'true' : 'false');
-    bar.appendChild(chip);
+    bar.appendChild(tagFilterChip(tag));
   });
 }
 
@@ -1081,6 +1128,84 @@ function drawSearchMarker(result) {
     radius: 9,
     className: 'map-marker search-pin',
   }).addTo(map);
+  if (searchMarker && typeof searchMarker.bindPopup === 'function') {
+    searchMarker.bindPopup(searchPinPopup(result));
+  }
+  if (searchMarker && typeof searchMarker.on === 'function') {
+    // Clicking the pin opens its own popup; without stopping the click
+    // it would also reach the map and drop a second pin underneath.
+    searchMarker.on('click', function (event) {
+      if (typeof L !== 'undefined' && L.DomEvent &&
+          typeof L.DomEvent.stopPropagation === 'function' && event) {
+        L.DomEvent.stopPropagation(event);
+      }
+    });
+  }
+}
+
+// The pinned point's marker carries its own action popup, so the point
+// can be used right where it sits instead of going back to the panel.
+
+function searchPinPopup(result) {
+  const popup = document.createElement('div');
+  const name = document.createElement('strong');
+  name.textContent = result.name || 'Pinned point';
+  const coords = document.createElement('div');
+  coords.textContent = fmtCoord(result.latitude) + ', ' +
+    fmtCoord(result.longitude);
+  popup.appendChild(name);
+  popup.appendChild(coords);
+
+  const actions = document.createElement('div');
+  actions.className = 'popup-actions';
+
+  const goButton = document.createElement('button');
+  goButton.type = 'button';
+  goButton.textContent = 'Go here';
+  goButton.dataset.needsDevice = 'true';
+  goButton.disabled = !state.selectedUdid || state.busy;
+  goButton.addEventListener('click', function () {
+    if (searchMarker && typeof searchMarker.closePopup === 'function') {
+      searchMarker.closePopup();
+    }
+    goTo();
+  });
+
+  const destButton = document.createElement('button');
+  destButton.type = 'button';
+  destButton.textContent = 'Set dest';
+  destButton.addEventListener('click', function () {
+    setDestinationPoint(result, result.name || 'pinned point');
+  });
+
+  const waypointButton = document.createElement('button');
+  waypointButton.type = 'button';
+  waypointButton.textContent = '+ Waypoint';
+  waypointButton.addEventListener('click', function () {
+    addWaypointPoint(result, result.name || 'pinned point');
+  });
+
+  const copyButton = document.createElement('button');
+  copyButton.type = 'button';
+  copyButton.textContent = 'Copy coords';
+  copyButton.addEventListener('click', function () {
+    const text = Number(result.latitude).toFixed(6) + ', ' +
+      Number(result.longitude).toFixed(6);
+    copyText(text);
+    setStatus('Copied coordinates: ' + text, 'info');
+  });
+
+  const clearButton = document.createElement('button');
+  clearButton.type = 'button';
+  clearButton.textContent = 'Clear pin';
+  clearButton.addEventListener('click', function () {
+    clearSearchPin();
+  });
+
+  [goButton, destButton, waypointButton, copyButton, clearButton]
+    .forEach(function (button) { actions.appendChild(button); });
+  popup.appendChild(actions);
+  return popup;
 }
 
 // Drop the search pin on the map and reveal the add row. A zoom of 14

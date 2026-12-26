@@ -84,6 +84,7 @@ function initMap() {
     savePrefs({ tileLayer: event.name });
   });
   map.addControl(new LocateControl());
+  map.addControl(new RouteControl());
   markerLayer = L.layerGroup().addTo(map);
   // Route waypoints get their own layer: a store reload clears the
   // saved-location markers, and must not touch the running route.
@@ -252,6 +253,77 @@ const LocateControl = L.Control.extend({
   },
 });
 
+// --- on-map route controls --------------------------------------------
+
+// A hand-rolled control (no plugin) that keeps the route actions one
+// click from the route itself: draw mode, reverse and clear. The bar is
+// rebuilt whenever the route or the draw mode changes, so it always
+// offers exactly the actions that apply.
+
+let routeControlContainer = null;
+
+function mapRouteDrawLabel() {
+  if (state.routeDrawMode) {
+    return state.runWaypoints.length
+      ? 'Done drawing (' + state.runWaypoints.length + ')'
+      : 'Done drawing';
+  }
+  return state.runWaypoints.length
+    ? 'Draw route (' + state.runWaypoints.length + ')'
+    : 'Draw route';
+}
+
+function buildMapRouteControl(container) {
+  container.textContent = '';
+  const drawButton = document.createElement('button');
+  drawButton.type = 'button';
+  drawButton.className = 'map-route-draw' +
+    (state.routeDrawMode ? ' active' : '');
+  drawButton.textContent = mapRouteDrawLabel();
+  drawButton.addEventListener('click', toggleRouteDrawMode);
+  container.appendChild(drawButton);
+
+  if (state.runWaypoints.length >= 2) {
+    const reverseButton = document.createElement('button');
+    reverseButton.type = 'button';
+    reverseButton.className = 'map-route-reverse';
+    reverseButton.textContent = 'Reverse';
+    reverseButton.addEventListener('click', onReverseRouteClick);
+    container.appendChild(reverseButton);
+  }
+
+  if (state.runWaypoints.length > 0) {
+    const clearButton = document.createElement('button');
+    clearButton.type = 'button';
+    clearButton.className = 'map-route-clear';
+    clearButton.textContent = 'Clear';
+    clearButton.addEventListener('click', clearRunRoute);
+    container.appendChild(clearButton);
+  }
+}
+
+function updateMapRouteControl() {
+  if (!routeControlContainer) return;
+  buildMapRouteControl(routeControlContainer);
+}
+
+const RouteControl = L.Control.extend({
+  options: { position: 'bottomleft' },
+  onAdd: function () {
+    const container = L.DomUtil.create('div',
+      'leaflet-bar map-route-control');
+    routeControlContainer = container;
+    // Without this a click on a control button would also reach the map
+    // and drop a pin underneath the control.
+    if (L.DomEvent &&
+        typeof L.DomEvent.disableClickPropagation === 'function') {
+      L.DomEvent.disableClickPropagation(container);
+    }
+    buildMapRouteControl(container);
+    return container;
+  },
+});
+
 // The locate button: jump to the device marker's position (the live
 // position of the simulation, or the location applied last in this
 // session), or reset the view when nothing was set.
@@ -269,9 +341,17 @@ function onLocateClick() {
 
 // A map click pins that point the way a pasted coordinate search does:
 // the add row appears with the coordinate ready to be named. The pin
-// itself marks the point, so no transient popup is needed.
+// itself marks the point, so no transient popup is needed. In route draw
+// mode the same click appends a waypoint to the run's route instead.
 
 function onMapClick(event) {
+  if (state.routeDrawMode) {
+    addWaypointPoint(
+      {latitude: event.latlng.lat, longitude: event.latlng.lng},
+      'waypoint ' + (state.runWaypoints.length + 1)
+    );
+    return;
+  }
   const lat = Number(event.latlng.lat.toFixed(5));
   const lon = Number(event.latlng.lng.toFixed(5));
   // Clear stale search results, matching the pasted-coordinate path.
@@ -497,13 +577,60 @@ function clearPlannedRoute() {
 let waypointLayer = null;
 let routePreview = null;
 
+// A numbered waypoint marker: drag to move it, click to open its own
+// options (move earlier/later, remove).
+
+function waypointPopup(point, index) {
+  const popup = document.createElement('div');
+  const title = document.createElement('strong');
+  title.textContent = 'Waypoint #' + (index + 1);
+  const coords = document.createElement('div');
+  coords.textContent = fmtCoord(point.latitude) + ', ' +
+    fmtCoord(point.longitude);
+  popup.appendChild(title);
+  popup.appendChild(coords);
+
+  const actions = document.createElement('div');
+  actions.className = 'popup-actions';
+
+  const earlier = document.createElement('button');
+  earlier.type = 'button';
+  earlier.textContent = '↑ Earlier';
+  earlier.disabled = index === 0;
+  earlier.addEventListener('click', function () {
+    reorderRunWaypoint(index, index - 1);
+  });
+
+  const later = document.createElement('button');
+  later.type = 'button';
+  later.textContent = '↓ Later';
+  later.disabled = index === state.runWaypoints.length - 1;
+  later.addEventListener('click', function () {
+    reorderRunWaypoint(index, index + 1);
+  });
+
+  const remove = document.createElement('button');
+  remove.type = 'button';
+  remove.className = 'danger';
+  remove.textContent = 'Remove';
+  remove.addEventListener('click', function () {
+    removeRunWaypoint(index);
+  });
+
+  [earlier, later, remove].forEach(function (button) {
+    actions.appendChild(button);
+  });
+  popup.appendChild(actions);
+  return popup;
+}
+
 function renderWaypointMarkers() {
   if (!waypointLayer) return;
   waypointLayer.clearLayers();
   state.runWaypoints.forEach(function (point, index) {
     const marker = L.marker([point.latitude, point.longitude], {
       draggable: true,
-      title: 'Drag to move, click to remove',
+      title: 'Drag to move, click for waypoint options',
       icon: L.divIcon({
         className: 'map-marker waypoint',
         html: String(index + 1),
@@ -511,8 +638,11 @@ function renderWaypointMarkers() {
         iconAnchor: [9, 9],
       }),
     });
-    // A drag moves the point, a click removes it. Minimal test stubs
-    // return a marker without on(), so guard before wiring.
+    // A drag moves the point, a click opens its options. Minimal test
+    // stubs return a marker without bindPopup/on, so guard each wire.
+    if (marker && typeof marker.bindPopup === 'function') {
+      marker.bindPopup(waypointPopup(point, index));
+    }
     if (marker && typeof marker.on === 'function') {
       marker.on('dragend', function () {
         const position = marker.getLatLng();
@@ -525,7 +655,6 @@ function renderWaypointMarkers() {
             typeof L.DomEvent.stopPropagation === 'function' && event) {
           L.DomEvent.stopPropagation(event);
         }
-        removeRunWaypoint(index);
       });
     }
     waypointLayer.addLayer(marker);

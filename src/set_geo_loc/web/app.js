@@ -171,6 +171,9 @@ function init() {
   byId('location-filter').addEventListener('input', onLocationFilterInput);
   byId('filter-clear').addEventListener('click', onFilterClearClick);
   byId('tag-filter-bar').addEventListener('click', onTagFilterBarClick);
+  if (byId('fav-filter-controls')) {
+    byId('fav-filter-controls').addEventListener('click', onTagFilterBarClick);
+  }
   byId('history-go').addEventListener('click', onHistoryGoClick);
   byId('clear-history').addEventListener('click', onClearHistoryClick);
   byId('import-locations').addEventListener('click', onImportLocationsClick);

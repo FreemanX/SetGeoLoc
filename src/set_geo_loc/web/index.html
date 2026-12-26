@@ -182,9 +182,12 @@
         </div>
       </div>
       <input type="file" id="locations-file-input" accept=".json,application/json" class="hidden">
-      <div class="input-clear-wrap">
-        <input id="location-filter" type="text" placeholder="Filter by name, timezone or tag" autocomplete="off">
-        <button type="button" id="filter-clear" class="input-clear hidden" aria-label="Clear filter" data-view-only="true">×</button>
+      <div class="filter-toolbar">
+        <div class="input-clear-wrap filter-input-wrap">
+          <input id="location-filter" type="text" placeholder="Filter by name, timezone or tag" autocomplete="off">
+          <button type="button" id="filter-clear" class="input-clear hidden" aria-label="Clear filter" data-view-only="true">×</button>
+        </div>
+        <div id="fav-filter-controls" class="fav-filter-controls hidden"></div>
       </div>
       <div id="tag-filter-bar" class="tag-filter-bar hidden"></div>
       <div class="table-scroll">

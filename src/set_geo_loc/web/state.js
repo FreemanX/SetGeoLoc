@@ -48,6 +48,9 @@ const state = {
   // The run's route: an ordered list of {latitude, longitude} waypoints
   // the simulation visits in order; without one it wanders freely.
   runWaypoints: [],
+  // True while the map is in route draw mode: a map click appends a
+  // waypoint instead of pinning a search result.
+  routeDrawMode: false,
   // Where the route ends: its last waypoint. Derived from the route so
   // the two can never disagree.
   get runDestination() {

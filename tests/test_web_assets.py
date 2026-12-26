@@ -3551,14 +3551,16 @@ def test_move_and_remove_run_waypoint_push_live():
     assert result["status"] == "Waypoint removed."
 
 
-def test_waypoint_markers_are_draggable_and_click_to_remove():
+def test_waypoint_markers_are_draggable_and_click_opens_options():
     statements = (
         js_page()
         + MAP_FIXTURES
         + "const made = [];\n"
         + "L.marker = function (latlng, opts) {\n"
         + "  const marker = {latlng: latlng, opts: opts, handlers: {},\n"
+        + "    popup: null,\n"
         + "    on: function (name, fn) { marker.handlers[name] = fn; },\n"
+        + "    bindPopup: function (p) { marker.popup = p; return marker; },\n"
         + "    getLatLng: function () { return {lat: 9, lng: 8}; },\n"
         + "    addTo: function () { return marker; }};\n"
         + "  made.push(marker);\n"
@@ -3574,22 +3576,30 @@ def test_waypoint_markers_are_draggable_and_click_to_remove():
         + "const title = first.opts.title;\n"
         + "const wired = typeof first.handlers.dragend === 'function' &&\n"
         + "  typeof first.handlers.click === 'function';\n"
+        + "const popupBound = Boolean(first.popup && first.popup.childNodes);\n"
         + "first.handlers.dragend();\n"
         + "const afterDrag = state.runWaypoints.slice();\n"
         + "second.handlers.click({});\n"
         + "const afterClick = state.runWaypoints.slice();\n"
         + "console.log(JSON.stringify({draggable: draggable, title: title,\n"
-        + "  wired: wired, afterDrag: afterDrag, afterClick: afterClick}));"
+        + "  wired: wired, popupBound: popupBound, afterDrag: afterDrag,\n"
+        + "  afterClick: afterClick}));"
     )
     result = run_app_js(statements)
     assert result["draggable"] is True
-    assert result["title"] == "Drag to move, click to remove"
+    assert result["title"] == "Drag to move, click for waypoint options"
     assert result["wired"] is True
+    # The marker carries its own options popup, and a click no longer
+    # deletes the waypoint behind the user's back.
+    assert result["popupBound"] is True
     assert result["afterDrag"] == [
         {"latitude": 9, "longitude": 8},
         {"latitude": 3, "longitude": 4},
     ]
-    assert result["afterClick"] == [{"latitude": 9, "longitude": 8}]
+    assert result["afterClick"] == [
+        {"latitude": 9, "longitude": 8},
+        {"latitude": 3, "longitude": 4},
+    ]
 
 
 def test_store_change_reloads_routes():
@@ -5012,3 +5022,324 @@ def test_open_row_menu_highlights_its_row_until_closed():
     )
     result = run_app_js(statements)
     assert result == {"whileOpen": True, "afterClose": False}
+
+
+# --- Chunk 7: compact toolbar, pin popup, on-map route editing ----------
+
+# A class list that records the `hidden` state for elements created in a
+# test (the shared js_page factory does not provide one).
+CLASS_LIST_SPY = (
+    "(function () {\n"
+    "  const set = new Set(['hidden']);\n"
+    "  return {add: function (c) { set.add(c); },\n"
+    "    remove: function (c) { set.delete(c); },\n"
+    "    toggle: function (c, on) {\n"
+    "      if (on) { set.add(c); } else { set.delete(c); } },\n"
+    "    contains: function (c) { return set.has(c); }};\n"
+    "})()"
+)
+
+# A document.createElement that records the click handler wired to each
+# created node, so a popup's buttons can be pressed in a test.
+HANDLER_COLLECTOR = (
+    "document.createElement = function (tag) {\n"
+    "  const n = el();\n"
+    "  n.tag = tag;\n"
+    "  n.handlers = {};\n"
+    "  n.appendChild = function (c) { n.childNodes.push(c); };\n"
+    "  n.addEventListener = function (name, fn) { n.handlers[name] = fn; };\n"
+    "  return n;\n"
+    "};\n"
+)
+
+
+def test_index_has_compact_filter_toolbar_with_favorites_on_one_row():
+    html = (WEB_DIR / "index.html").read_text(encoding="utf-8")
+    assert '<div class="filter-toolbar">' in html
+    assert 'class="input-clear-wrap filter-input-wrap"' in html
+    assert 'id="fav-filter-controls" class="fav-filter-controls hidden"' in html
+    assert 'id="tag-filter-bar" class="tag-filter-bar hidden"' in html
+    # The filter input and the favorite controls share the toolbar row;
+    # the tag bar sits right below it, before the table.
+    toolbar = html.index('class="filter-toolbar"')
+    fav = html.index('id="fav-filter-controls"')
+    tag_bar = html.index('id="tag-filter-bar"')
+    assert toolbar < html.index('id="location-filter"') < fav < tag_bar
+    assert tag_bar < html.index('class="table-scroll"')
+
+
+def test_style_has_filter_toolbar_and_map_route_control_rules():
+    css = (WEB_DIR / "style.css").read_text(encoding="utf-8")
+    for rule in (
+        ".filter-toolbar {",
+        ".filter-input-wrap {",
+        ".fav-filter-controls {",
+        ".fav-filter-controls.hidden {",
+        ".map-route-control {",
+        ".map-route-control button {",
+        ".map-route-control button.active {",
+    ):
+        assert rule in css, rule
+    # Action popups wrap instead of overflowing the map popup.
+    assert re.search(r"\.popup-actions \{[^}]*flex-wrap: wrap;", css)
+
+
+def test_render_tag_filter_bar_splits_favorites_into_the_toolbar():
+    statements = (
+        js_page(
+            "'fav-filter-controls': Object.assign(el({\n"
+            "    classList: " + CLASS_LIST_SPY + ",\n"
+            "    appendChild: function (n) { this.childNodes.push(n); }\n"
+            "  }), {isConnected: true}),\n"
+            "  " + TAG_BAR_ELEMENTS
+        )
+        + "state.allTags = ['home'];\n"
+        + "state.totalLocations = 1;\n"
+        + "state.favoritesOnly = true;\n"
+        + "renderTagFilterBar();\n"
+        + "const fav = byId('fav-filter-controls');\n"
+        + "const bar = byId('tag-filter-bar');\n"
+        + "console.log(JSON.stringify({\n"
+        + "  favChips: fav.childNodes.map(function (n) { return n.textContent; }),\n"
+        + "  favHidden: fav.classList.contains('hidden'),\n"
+        + "  tagChips: bar.childNodes.map(function (n) { return n.textContent; })}));"
+    )
+    result = run_app_js(statements)
+    assert result["favChips"] == ["★ Favorites", "Pin ★ first"]
+    assert result["favHidden"] is False
+    assert result["tagChips"] == ["home"]
+
+
+def test_tag_filter_bar_hides_without_tags_when_toolbar_is_present():
+    statements = (
+        js_page(
+            "'fav-filter-controls': Object.assign(el({appendChild: function (n) {\n"
+            "    this.childNodes.push(n); }}), {isConnected: true}),\n"
+            "  'tag-filter-bar': el({classList: " + CLASS_LIST_SPY + ",\n"
+            "    appendChild: function (n) { this.childNodes.push(n); }})\n"
+        )
+        + "state.allTags = [];\n"
+        + "state.totalLocations = 3;\n"
+        + "renderTagFilterBar();\n"
+        + "const bar = byId('tag-filter-bar');\n"
+        + "const fav = byId('fav-filter-controls');\n"
+        + "console.log(JSON.stringify({\n"
+        + "  barHidden: bar.classList.contains('hidden'),\n"
+        + "  tagCount: bar.childNodes.length,\n"
+        + "  favCount: fav.childNodes.length}));"
+    )
+    result = run_app_js(statements)
+    assert result == {"barHidden": True, "tagCount": 0, "favCount": 2}
+
+
+def test_search_pin_popup_offers_pin_actions():
+    statements = (
+        js_page()
+        + HANDLER_COLLECTOR
+        + "const calls = [];\n"
+        + "goTo = function () { calls.push('go'); };\n"
+        + "setDestinationPoint = function (p, l) {\n"
+        + "  calls.push(['dest', p.latitude, l]); };\n"
+        + "addWaypointPoint = function (p, l) {\n"
+        + "  calls.push(['wp', p.latitude, l]); };\n"
+        + "clearSearchPin = function () { calls.push('clear'); };\n"
+        + "const copied = [];\n"
+        + "copyText = function (t) { copied.push(t); return Promise.resolve(); };\n"
+        + "state.selectedUdid = null;\n"
+        + "const result = {name: 'Tokyo', latitude: 35.681234,\n"
+        + "  longitude: 139.767123};\n"
+        + "const popup = searchPinPopup(result);\n"
+        + "const actions = popup.childNodes[2];\n"
+        + "const buttons = actions.childNodes;\n"
+        + "const withoutDevice = buttons[0].disabled;\n"
+        + "state.selectedUdid = 'u';\n"
+        + "const withDevice = searchPinPopup(result).childNodes[2]"
+        ".childNodes[0].disabled;\n"
+        + "buttons[0].handlers.click();\n"
+        + "buttons[1].handlers.click();\n"
+        + "buttons[2].handlers.click();\n"
+        + "buttons[3].handlers.click();\n"
+        + "buttons[4].handlers.click();\n"
+        + "console.log(JSON.stringify({\n"
+        + "  title: popup.childNodes[0].textContent,\n"
+        + "  coords: popup.childNodes[1].textContent,\n"
+        + "  cls: actions.className,\n"
+        + "  labels: buttons.map(function (b) { return b.textContent; }),\n"
+        + "  needsDevice: buttons[0].dataset.needsDevice,\n"
+        + "  withoutDevice: withoutDevice, withDevice: withDevice,\n"
+        + "  calls: calls, copied: copied, status: logLatest()}));"
+    )
+    result = run_app_js(statements)
+    assert result["title"] == "Tokyo"
+    assert result["coords"] == "35.6812, 139.7671"
+    assert result["cls"] == "popup-actions"
+    assert result["labels"] == [
+        "Go here", "Set dest", "+ Waypoint", "Copy coords", "Clear pin"]
+    assert result["needsDevice"] == "true"
+    # Go here needs a device; the pin's other actions do not.
+    assert result["withoutDevice"] is True
+    assert result["withDevice"] is False
+    assert result["calls"] == [
+        "go",
+        ["dest", 35.681234, "Tokyo"],
+        ["wp", 35.681234, "Tokyo"],
+        "clear",
+    ]
+    assert result["copied"] == ["35.681234, 139.767123"]
+    assert result["status"] == "Copied coordinates: 35.681234, 139.767123"
+
+
+def test_draw_search_marker_binds_the_pin_popup():
+    statements = (
+        js_page()
+        + HANDLER_COLLECTOR
+        + "const bound = [];\n"
+        + "const events = [];\n"
+        + "L.circleMarker = function () {\n"
+        + "  return {addTo: function () { return this; },\n"
+        + "    bindPopup: function (p) { bound.push(p); return this; },\n"
+        + "    on: function (name, fn) { events.push(name); }};\n"
+        + "};\n"
+        + "drawSearchMarker({name: 'Pinned', latitude: 1, longitude: 2});\n"
+        + "console.log(JSON.stringify({bound: bound.length,\n"
+        + "  isPopup: Boolean(bound[0] && bound[0].childNodes),\n"
+        + "  events: events}));"
+    )
+    result = run_app_js(statements)
+    assert result["bound"] == 1
+    assert result["isPopup"] is True
+    assert result["events"] == ["click"]
+
+
+def test_reorder_run_waypoint_swaps_bounds_and_pushes_live():
+    statements = (
+        js_page()
+        + MAP_FIXTURES
+        + "const pushed = [];\n"
+        + "window.pywebview = {api: {\n"
+        + "  set_movement_simulation_waypoints: function (wps) {\n"
+        + "    pushed.push(wps);\n"
+        + "    return Promise.resolve({ok: true, data: {running: true}});\n"
+        + "  }}};\n"
+        + "state.runWaypoints = [{latitude: 1, longitude: 2},\n"
+        + "  {latitude: 3, longitude: 4}, {latitude: 5, longitude: 6}];\n"
+        + "reorderRunWaypoint(0, 2);\n"
+        + "const swapped = state.runWaypoints.slice();\n"
+        + "reorderRunWaypoint(-1, 1);\n"
+        + "reorderRunWaypoint(0, 9);\n"
+        + "reorderRunWaypoint(1, 1);\n"
+        + "const unchanged = state.runWaypoints.slice();\n"
+        + "state.movementRunning = true;\n"
+        + "reorderRunWaypoint(0, 1);\n"
+        + "setTimeout(function () {\n"
+        + "  console.log(JSON.stringify({swapped: swapped,\n"
+        + "    unchanged: unchanged, live: state.runWaypoints,\n"
+        + "    pushed: pushed, status: logLatest()}));\n"
+        + "}, 0);"
+    )
+    result = run_app_js(statements)
+    assert result["swapped"] == [
+        {"latitude": 3, "longitude": 4},
+        {"latitude": 5, "longitude": 6},
+        {"latitude": 1, "longitude": 2},
+    ]
+    # Out-of-bounds and same-index calls leave the route alone.
+    assert result["unchanged"] == result["swapped"]
+    assert result["live"] == [
+        {"latitude": 5, "longitude": 6},
+        {"latitude": 3, "longitude": 4},
+        {"latitude": 1, "longitude": 2},
+    ]
+    assert result["pushed"] == [[[5, 6], [3, 4], [1, 2]]]
+    assert result["status"] == "Waypoint order updated."
+
+
+def test_waypoint_popup_moves_and_removes_the_waypoint():
+    statements = (
+        js_page()
+        + HANDLER_COLLECTOR
+        + "const calls = [];\n"
+        + "reorderRunWaypoint = function (f, t) {\n"
+        + "  calls.push(['reorder', f, t]); };\n"
+        + "removeRunWaypoint = function (i) { calls.push(['remove', i]); };\n"
+        + "state.runWaypoints = [{latitude: 1, longitude: 2},\n"
+        + "  {latitude: 3, longitude: 4}];\n"
+        + "const first = waypointPopup({latitude: 1, longitude: 2}, 0);\n"
+        + "const last = waypointPopup({latitude: 3, longitude: 4}, 1);\n"
+        + "const firstButtons = first.childNodes[2].childNodes;\n"
+        + "const lastButtons = last.childNodes[2].childNodes;\n"
+        + "firstButtons[1].handlers.click();\n"
+        + "lastButtons[0].handlers.click();\n"
+        + "firstButtons[2].handlers.click();\n"
+        + "console.log(JSON.stringify({\n"
+        + "  title: first.childNodes[0].textContent,\n"
+        + "  coords: first.childNodes[1].textContent,\n"
+        + "  labels: firstButtons.map(function (b) { return b.textContent; }),\n"
+        + "  removeCls: firstButtons[2].className,\n"
+        + "  firstEarlier: firstButtons[0].disabled,\n"
+        + "  firstLater: firstButtons[1].disabled,\n"
+        + "  lastEarlier: lastButtons[0].disabled,\n"
+        + "  lastLater: lastButtons[1].disabled,\n"
+        + "  calls: calls}));"
+    )
+    result = run_app_js(statements)
+    assert result["title"] == "Waypoint #1"
+    assert result["coords"] == "1.0000, 2.0000"
+    assert result["labels"] == ["↑ Earlier", "↓ Later", "Remove"]
+    assert result["removeCls"] == "danger"
+    # The first waypoint cannot move earlier, the last cannot move later.
+    assert result["firstEarlier"] is True
+    assert result["firstLater"] is False
+    assert result["lastEarlier"] is False
+    assert result["lastLater"] is True
+    assert result["calls"] == [
+        ["reorder", 0, 1], ["reorder", 1, 0], ["remove", 0]]
+
+
+def test_toggle_route_draw_mode_and_map_click_appends_waypoints():
+    statements = (
+        js_page()
+        + MAP_FIXTURES
+        + "toggleRouteDrawMode();\n"
+        + "const enabled = {mode: state.routeDrawMode, status: logLatest()};\n"
+        + "onMapClick({latlng: {lat: 10.5, lng: 20.5}});\n"
+        + "const drawn = state.runWaypoints.slice();\n"
+        + "toggleRouteDrawMode();\n"
+        + "const disabled = {mode: state.routeDrawMode, status: logLatest()};\n"
+        + "onMapClick({latlng: {lat: 30.123456, lng: 40.654321}});\n"
+        + "console.log(JSON.stringify({enabled: enabled, drawn: drawn,\n"
+        + "  disabled: disabled, pin: state.searchPin,\n"
+        + "  input: byId('search-input').value,\n"
+        + "  waypoints: state.runWaypoints}));"
+    )
+    result = run_app_js(statements)
+    assert result["enabled"] == {
+        "mode": True,
+        "status": "Route draw mode on: click map to add waypoints.",
+    }
+    assert result["drawn"] == [{"latitude": 10.5, "longitude": 20.5}]
+    assert result["disabled"] == {
+        "mode": False, "status": "Route draw mode off."}
+    # Draw mode off: the click pins a search result again.
+    assert result["pin"] == {
+        "name": None, "latitude": 30.12346, "longitude": 40.65432}
+    assert result["input"] == "30.12346, 40.65432"
+    assert result["waypoints"] == [{"latitude": 10.5, "longitude": 20.5}]
+
+
+def test_map_route_control_keeps_the_route_actions_on_the_map():
+    js = read_app_js()
+    assert "position: 'bottomleft'" in js
+    assert "map.addControl(new RouteControl())" in js
+    assert "disableClickPropagation(container)" in js
+    assert "function updateMapRouteControl()" in js
+    assert "'Draw route'" in js
+    assert "'Done drawing ('" in js
+    assert "'Done drawing'" in js
+    # The control follows both route changes and the draw toggle.
+    render_route = js[js.index("function renderRunRoute"):]
+    render_route = render_route[:render_route.index("function updateReverseRouteVisibility")]
+    assert "updateMapRouteControl();" in render_route
+    toggle = js[js.index("function toggleRouteDrawMode"):]
+    toggle = toggle[:toggle.index("function pushRunWaypoints")]
+    assert "updateMapRouteControl()" in toggle

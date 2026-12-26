@@ -617,6 +617,38 @@ button.remove.armed {
   color: var(--accent);
 }
 
+/* On-map route controls: a compact bar of route actions that stays in
+   step with the planned route. */
+.map-route-control {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px;
+  border: 1px solid var(--panel-border);
+  border-radius: 6px;
+  background: var(--panel);
+}
+
+.map-route-control button {
+  padding: 3px 8px;
+  border: 1px solid var(--panel-border);
+  border-radius: 4px;
+  background: var(--input-bg);
+  color: var(--text-secondary);
+  font-size: 11px;
+}
+
+.map-route-control button:hover:not(:disabled) {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.map-route-control button.active {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: var(--accent-text);
+}
+
 /* --- coordinate table -------------------------------------------------- */
 
 .location-table {
@@ -733,6 +765,7 @@ tr.location.current {
    pin's name and coordinates. */
 .popup-actions {
   display: flex;
+  flex-wrap: wrap;
   gap: 6px;
   margin-top: 6px;
 }
@@ -955,6 +988,30 @@ tr.location.editing {
   border-color: var(--accent);
   background: var(--accent);
   color: var(--accent-text);
+}
+
+/* The filter input and the favorite chips share one compact row; the
+   tag chips keep their own bar below it. */
+.filter-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.filter-input-wrap {
+  flex: 1;
+  min-width: 140px;
+}
+
+.fav-filter-controls {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.fav-filter-controls.hidden {
+  display: none;
 }
 
 /* The tag and favorites filter chips above the table. */
