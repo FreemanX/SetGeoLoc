@@ -396,6 +396,9 @@ let rowMenu = null;
 
 function closeRowMenu() {
   if (!rowMenu) return;
+  if (rowMenu.row && rowMenu.row.classList) {
+    rowMenu.row.classList.remove('menu-open');
+  }
   document.body.removeChild(rowMenu);
   rowMenu = null;
 }
@@ -413,6 +416,9 @@ function openRowMenu(anchor, location) {
   menu.style.left = Math.max(8, rect.right - 120) + 'px';
   menu.style.top = rect.bottom + 4 + 'px';
   menu.anchor = anchor;
+  const row = anchor && anchor.closest ? anchor.closest('tr') : null;
+  if (row && row.classList) row.classList.add('menu-open');
+  menu.row = row;
 
   // Turn the saved location into a route without pinning it first:
   // destination replaces the route, waypoint appends to it.

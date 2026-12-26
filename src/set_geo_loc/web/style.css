@@ -662,7 +662,8 @@ button.remove.armed {
   color: var(--accent);
 }
 
-.location-table tbody tr:hover {
+.location-table tbody tr:hover,
+.location-table tbody tr.menu-open {
   background: var(--row-hover);
 }
 
@@ -808,6 +809,14 @@ tr.location.editing {
   margin-top: 8px;
   padding-top: 8px;
   border-top: 1px solid var(--panel-border);
+}
+
+.advanced-body .form-row {
+  margin-bottom: 0;
+}
+
+.advanced-body .form-row:not(:has(> :not(.hidden))) {
+  display: none;
 }
 
 .toggle-row {

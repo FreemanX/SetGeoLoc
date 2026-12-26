@@ -4981,3 +4981,34 @@ def test_go_to_uses_set_coordinates_all_when_enabled():
     assert result["all"] == [["35.5", "139.5", None, "Tokyo Tower"]]
     assert result["single"] == []
     assert result["status"] == "Sent 35.5000, 139.5000 to 2 device(s)."
+
+
+def test_advanced_body_collapses_empty_form_rows_and_removes_double_gap():
+    css = (WEB_DIR / "style.css").read_text(encoding="utf-8")
+    assert ".advanced-body .form-row {" in css
+    assert ".advanced-body .form-row:not(:has(> :not(.hidden))) {" in css
+    assert ".location-table tbody tr.menu-open {" in css
+
+
+def test_open_row_menu_highlights_its_row_until_closed():
+    statements = (
+        js_page()
+        + "const classes = new Set();\n"
+        + "const row = {classList: {\n"
+        + "  add: function (c) { classes.add(c); },\n"
+        + "  remove: function (c) { classes.delete(c); }},\n"
+        + "  has: function (c) { return classes.has(c); }};\n"
+        + "const anchor = {\n"
+        + "  getBoundingClientRect: function () {\n"
+        + "    return {right: 200, top: 50, bottom: 70}; },\n"
+        + "  closest: function (sel) { return sel === 'tr' ? row : null; }};\n"
+        + "document.body = {appendChild: function () {}, removeChild: function () {}};\n"
+        + "const loc = {id: '1', name: 'Tokyo', latitude: 35.68, longitude: 139.65};\n"
+        + "openRowMenu(anchor, loc);\n"
+        + "const whileOpen = row.has('menu-open');\n"
+        + "closeRowMenu();\n"
+        + "const afterClose = row.has('menu-open');\n"
+        + "console.log(JSON.stringify({whileOpen: whileOpen, afterClose: afterClose}));"
+    )
+    result = run_app_js(statements)
+    assert result == {"whileOpen": True, "afterClose": False}
