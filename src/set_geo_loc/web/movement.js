@@ -74,16 +74,22 @@ function onAddWaypointClick() {
 function setDestinationPoint(point, label) {
   if (!point) return;
   resetGpxState();
-  setRunWaypoints([{latitude: point.latitude, longitude: point.longitude}]);
+  setRunWaypoints([waypointFromPoint(point)]);
   reportRouteChange('Destination set to ' + (label || 'the point') + '.');
 }
 
 function addWaypointPoint(point, label) {
   if (!point) return;
-  setRunWaypoints(state.runWaypoints.concat([
-    {latitude: point.latitude, longitude: point.longitude},
-  ]));
+  setRunWaypoints(state.runWaypoints.concat([waypointFromPoint(point)]));
   reportRouteChange('Waypoint added: ' + (label || 'the point') + '.');
+}
+
+// Copy a source point into a route waypoint, keeping its place name
+// when it carries a real one.
+function waypointFromPoint(point) {
+  const waypoint = {latitude: point.latitude, longitude: point.longitude};
+  if (point.name) waypoint.name = point.name;
+  return waypoint;
 }
 
 // A route change reaches an active run through the backend; otherwise
@@ -109,16 +115,22 @@ function setRunWaypoints(points) {
   state.runWaypoints = points.slice();
   renderRunRoute();
   updateActionState();
+  resolveWaypointNames();
 }
 
 // Waypoint markers are draggable and clickable: a drag moves one point
 // of the route, a click removes it. Both go through setRunWaypoints, so
 // the map, the hint and the backend all stay in step.
 
-function moveRunWaypoint(index, latitude, longitude) {
+function moveRunWaypoint(index, latitude, longitude, name) {
   if (index < 0 || index >= state.runWaypoints.length) return;
   const next = state.runWaypoints.slice();
-  next[index] = {latitude: latitude, longitude: longitude};
+  const waypoint = {latitude: latitude, longitude: longitude};
+  // A moved point has a new location, so a passed name only survives
+  // when the caller explicitly supplies one; otherwise the background
+  // resolver names it again.
+  if (name) waypoint.name = name;
+  next[index] = waypoint;
   setRunWaypoints(next);
   if (state.movementRunning) {
     pushRunWaypoints('Waypoint moved.', 'info');
@@ -221,12 +233,10 @@ function updateReverseRouteVisibility() {
 function routeHint() {
   if (!state.runWaypoints.length) return 'No destination: free roam.';
   if (state.runWaypoints.length === 1) {
-    const point = state.runWaypoints[0];
-    return 'Destination: ' + fmtCoord(point.latitude) + ', ' +
-      fmtCoord(point.longitude);
+    return 'Destination: ' + formatPointLabel(state.runWaypoints[0]);
   }
   return 'Waypoints: ' + state.runWaypoints.map(function (point) {
-    return fmtCoord(point.latitude) + ', ' + fmtCoord(point.longitude);
+    return formatPointLabel(point);
   }).join(' > ');
 }
 
@@ -239,10 +249,12 @@ function waypointPairs() {
 }
 
 function pinnedPoint() {
-  return {
+  const point = {
     latitude: state.searchPin.latitude,
     longitude: state.searchPin.longitude,
   };
+  if (state.searchPin.name) point.name = state.searchPin.name;
+  return point;
 }
 
 function startMovementSimulation() {
@@ -923,8 +935,15 @@ function pollMovementSimulationStatus() {
 
 function syncRunWaypoints(data) {
   if (!data || !Array.isArray(data.waypoints)) return;
+  const known = state.runWaypoints.concat(state.routeWaypoints);
   const remaining = data.waypoints.map(function (point) {
-    return { latitude: point.lat, longitude: point.lon };
+    const next = { latitude: point.lat, longitude: point.lon };
+    const match = known.filter(function (candidate) {
+      return candidate.latitude === next.latitude &&
+        candidate.longitude === next.longitude;
+    })[0];
+    if (match && match.name) next.name = match.name;
+    return next;
   });
   if (sameRoute(remaining, state.runWaypoints)) return;
   setRunWaypoints(remaining);

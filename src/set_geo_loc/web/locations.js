@@ -1049,6 +1049,143 @@ function onExportLocationsClick() {
   });
 }
 
+// --- place names (reverse geocoding) ----------------------------------
+
+// A small client-side cache of resolved place names and a map of
+// in-flight lookups, so concurrent requests for the same point share
+// one backend call. The key rounds to four decimals, matching the
+// backend cache's ~11 m resolution.
+const placeNameCache = {};
+const placeNamePending = {};
+
+// The last name this code auto-filled into #name, so a resolved place
+// name may replace it while text the user typed is never clobbered.
+let lastAutoFilledName = null;
+
+function placeNameKey(latitude, longitude) {
+  return Number(latitude).toFixed(4) + ',' + Number(longitude).toFixed(4);
+}
+
+function cachedPlaceName(latitude, longitude) {
+  const key = placeNameKey(latitude, longitude);
+  return Object.prototype.hasOwnProperty.call(placeNameCache, key)
+    ? placeNameCache[key] : null;
+}
+
+function reverseGeocodeAvailable() {
+  return Boolean(
+    window.pywebview && window.pywebview.api &&
+    typeof window.pywebview.api.reverse_geocode === 'function'
+  );
+}
+
+// Resolve a coordinate to a short place name, or null when the bridge
+// is absent or the lookup fails. A failure stays silent: the caller
+// falls back to showing the raw coordinates.
+function resolvePlaceName(latitude, longitude) {
+  const key = placeNameKey(latitude, longitude);
+  if (Object.prototype.hasOwnProperty.call(placeNameCache, key)) {
+    return Promise.resolve(placeNameCache[key]);
+  }
+  if (!reverseGeocodeAvailable()) return Promise.resolve(null);
+  if (placeNamePending[key]) return placeNamePending[key];
+  const request = call(
+    'reverse_geocode', String(latitude), String(longitude)
+  ).then(function (result) {
+    delete placeNamePending[key];
+    if (!result || !result.ok) return null;
+    const name = result.data && result.data.name ? result.data.name : null;
+    placeNameCache[key] = name;
+    return name;
+  }, function () {
+    delete placeNamePending[key];
+    return null;
+  });
+  placeNamePending[key] = request;
+  return request;
+}
+
+// A placeholder name carries no information ("pinned point", "waypoint
+// 3"), so a real resolved name may replace it.
+function isGenericPointName(name) {
+  if (!name) return true;
+  const text = String(name).trim().toLowerCase();
+  return text === '' || text === 'pinned point' ||
+    text === 'device position' || /^waypoint \d+$/.test(text);
+}
+
+// The human-readable name of a point: its own real name, or a cached
+// reverse-geocoded name, or null when neither is known.
+function humanReadablePointName(point) {
+  if (!point) return null;
+  if (point.name && !isGenericPointName(point.name)) return point.name;
+  return cachedPlaceName(point.latitude, point.longitude);
+}
+
+// A point label for text lines: the place name when known, otherwise
+// the formatted coordinates.
+function formatPointLabel(point) {
+  if (!point) return '';
+  return humanReadablePointName(point) ||
+    (fmtCoord(point.latitude) + ', ' + fmtCoord(point.longitude));
+}
+
+// Attach a resolved name to every route point at the same coordinate
+// that still lacks a real name, then refresh the places that show it.
+function attachResolvedPlaceName(latitude, longitude, name) {
+  let changed = false;
+  [state.runWaypoints, state.routeWaypoints].forEach(function (list) {
+    list.forEach(function (point) {
+      if (Number(point.latitude) !== Number(latitude) ||
+          Number(point.longitude) !== Number(longitude)) {
+        return;
+      }
+      if (!isGenericPointName(point.name)) return;
+      point.name = name;
+      changed = true;
+    });
+  });
+  if (!changed) return;
+  if (typeof renderRunRoute === 'function') renderRunRoute();
+  if (typeof updateMapRouteControl === 'function') updateMapRouteControl();
+}
+
+// Resolve the place name of every route point that has none yet. Called
+// whenever the route changes; repeat lookups are served by the cache.
+function resolveWaypointNames() {
+  state.runWaypoints.forEach(function (point) {
+    if (!isGenericPointName(point.name)) return;
+    resolvePlaceName(point.latitude, point.longitude).then(function (name) {
+      if (name) attachResolvedPlaceName(point.latitude, point.longitude, name);
+    });
+  });
+}
+
+// When a raw point is pinned, look up its place name in the background
+// and, once it arrives, update the pin, its popup and an untouched name
+// field. The pin lands immediately, so nothing waits on the network.
+function resolvePinnedPlaceName(latitude, longitude, previousAutoName) {
+  resolvePlaceName(latitude, longitude).then(function (name) {
+    if (!name) return;
+    const pin = state.searchPin;
+    if (!pin) return;
+    if (Number(pin.latitude) !== Number(latitude) ||
+        Number(pin.longitude) !== Number(longitude)) {
+      return;
+    }
+    pin.name = name;
+    if (searchMarker && typeof searchMarker.setPopupContent === 'function') {
+      searchMarker.setPopupContent(searchPinPopup(pin));
+    }
+    const field = byId('name');
+    if (field && (field.value === '' || field.value === previousAutoName)) {
+      field.value = name;
+      lastAutoFilledName = name;
+    }
+    updateActionState();
+  });
+}
+
 // --- place search and add --------------------------------------------
 
 // A query that parses as "lat, lon" pins directly; anything else goes to
@@ -1229,12 +1366,20 @@ function pinSearchResult(result, zoom) {
   state.searchPin = result;
   drawSearchMarker(result);
   if (zoom != null) map.setView([result.latitude, result.longitude], zoom);
-  // A named result prefills the name; a raw pin keeps the field's value.
-  // The name field is never auto-cleared: the next pin is often a nearby
-  // variant of the same place.
-  if (result.name) byId('name').value = result.name;
+  // A named result prefills the name; a raw pin keeps the field's value
+  // and resolves a place name in the background instead. The name field
+  // is never auto-cleared: the next pin is often a nearby variant of the
+  // same place.
+  if (result.name) {
+    byId('name').value = result.name;
+    lastAutoFilledName = result.name;
+  }
   byId('add-form').classList.remove('hidden');
   updateActionState();
+  if (!result.name) {
+    resolvePinnedPlaceName(result.latitude, result.longitude,
+      lastAutoFilledName);
+  }
 }
 
 function clearSearchPin() {
@@ -1440,11 +1585,29 @@ function saveDevicePosition() {
     setStatus('Set a location on the device first.', 'error');
     return;
   }
+  const latitude = state.devicePosition.latitude;
+  const longitude = state.devicePosition.longitude;
   pinSearchResult({
     name: 'Device position',
-    latitude: state.devicePosition.latitude,
-    longitude: state.devicePosition.longitude,
+    latitude: latitude,
+    longitude: longitude,
   }, DEVICE_ZOOM);
+  // Replace the generic label with the real place name, unless the user
+  // already typed one into the field.
+  resolvePlaceName(latitude, longitude).then(function (name) {
+    if (!name) return;
+    const pin = state.searchPin;
+    if (!pin || Number(pin.latitude) !== Number(latitude) ||
+        Number(pin.longitude) !== Number(longitude)) {
+      return;
+    }
+    const field = byId('name');
+    if (field && (field.value === '' || field.value === 'Device position')) {
+      field.value = name;
+      pin.name = name;
+      lastAutoFilledName = name;
+    }
+  });
 }
 
 function clearSimulatedLocation() {

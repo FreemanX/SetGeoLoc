@@ -432,6 +432,156 @@ def test_search_places_rejects_blank_query_without_fetching(tmp_path):
     assert fetch.requests == []
 
 
+# --- reverse geocoding ------------------------------------------------
+
+# A POI reply names the amenity and its neighbourhood; a plain address
+# reply has only a road and a city; an unnamed point falls back to the
+# display name; open ocean answers with an error and no name.
+NOMINATIM_REVERSE_POI = {
+    "name": "Tokyo Tower",
+    "display_name": "Tokyo Tower, 4-2-8 Shibakoen, Minato City, Tokyo, Japan",
+    "address": {
+        "amenity": "Tokyo Tower",
+        "suburb": "Shibakoen",
+        "city": "Minato City",
+        "state": "Tokyo",
+    },
+}
+NOMINATIM_REVERSE_ROAD = {
+    "display_name": "10 Downing Street, Westminster, London, England, UK",
+    "address": {
+        "road": "Downing Street",
+        "suburb": "Westminster",
+        "city": "London",
+    },
+}
+NOMINATIM_REVERSE_DISPLAY_ONLY = {
+    "display_name": "Somewhere, A Region, A Country",
+    "address": {},
+}
+NOMINATIM_REVERSE_OCEAN = {"error": "Unable to geocode"}
+
+
+def test_reverse_geocode_formats_a_poi_and_its_locality(tmp_path):
+    fetch = FakeFetch(payload=NOMINATIM_REVERSE_POI)
+    api = make_api(tmp_path, fetch_json=fetch)
+
+    result = api.reverse_geocode("35.658581", "139.745433")
+
+    assert result == {
+        "ok": True,
+        "data": {
+            "name": "Tokyo Tower, Shibakoen",
+            "display_name": NOMINATIM_REVERSE_POI["display_name"],
+        },
+    }
+
+
+def test_reverse_geocode_formats_a_road_and_its_city(tmp_path):
+    fetch = FakeFetch(payload=NOMINATIM_REVERSE_ROAD)
+    api = make_api(tmp_path, fetch_json=fetch)
+
+    result = api.reverse_geocode(51.5034, -0.1276)
+
+    assert result["ok"] is True
+    assert result["data"]["name"] == "Downing Street, Westminster"
+    assert result["data"]["display_name"] == (
+        NOMINATIM_REVERSE_ROAD["display_name"]
+    )
+
+
+def test_reverse_geocode_falls_back_to_the_display_name(tmp_path):
+    fetch = FakeFetch(payload=NOMINATIM_REVERSE_DISPLAY_ONLY)
+    api = make_api(tmp_path, fetch_json=fetch)
+
+    result = api.reverse_geocode(1.0, 2.0)
+
+    assert result["ok"] is True
+    assert result["data"]["name"] == "Somewhere, A Region"
+
+
+def test_reverse_geocode_open_ocean_is_a_successful_empty_answer(tmp_path):
+    fetch = FakeFetch(payload=NOMINATIM_REVERSE_OCEAN)
+    api = make_api(tmp_path, fetch_json=fetch)
+
+    result = api.reverse_geocode(0.0, -140.0)
+
+    assert result == {
+        "ok": True,
+        "data": {"name": None, "display_name": None},
+    }
+
+
+def test_reverse_geocode_builds_the_policy_compliant_request(tmp_path):
+    fetch = FakeFetch(payload=NOMINATIM_REVERSE_POI)
+    api = make_api(tmp_path, fetch_json=fetch)
+
+    api.reverse_geocode(35.658581, 139.745433)
+
+    request = fetch.requests[0]
+    assert request["url"].startswith(
+        "https://nominatim.openstreetmap.org/reverse?"
+    )
+    assert "lat=35.658581" in request["url"]
+    assert "lon=139.745433" in request["url"]
+    assert "format=jsonv2" in request["url"]
+    assert "zoom=16" in request["url"]
+    assert request["headers"]["User-Agent"] == (
+        "set-geo-loc/0.1 (open-source testing tool)"
+    )
+
+
+def test_reverse_geocode_caches_repeat_lookups(tmp_path):
+    fetch = FakeFetch(payload=NOMINATIM_REVERSE_POI)
+    api = make_api(tmp_path, fetch_json=fetch)
+
+    first = api.reverse_geocode(35.658581, 139.745433)
+    # The same spot within the cache's ~11 m rounding is served from
+    # memory, so Nominatim is asked only once.
+    second = api.reverse_geocode(35.658584, 139.745431)
+
+    assert first == second
+    assert len(fetch.requests) == 1
+
+
+def test_reverse_geocode_caches_the_ocean_answer(tmp_path):
+    fetch = FakeFetch(payload=NOMINATIM_REVERSE_OCEAN)
+    api = make_api(tmp_path, fetch_json=fetch)
+
+    api.reverse_geocode(0.0, -140.0)
+    api.reverse_geocode(0.0, -140.0)
+
+    # A legitimate "no name here" answer is cached too.
+    assert len(fetch.requests) == 1
+
+
+def test_reverse_geocode_rejects_bad_coordinates_without_fetching(tmp_path):
+    fetch = FakeFetch(payload=NOMINATIM_REVERSE_POI)
+    api = make_api(tmp_path, fetch_json=fetch)
+
+    out_of_range = api.reverse_geocode(95.0, 139.0)
+    not_a_number = api.reverse_geocode("east", 139.0)
+
+    assert out_of_range["ok"] is False
+    assert "Latitude" in out_of_range["error"]
+    assert not_a_number["ok"] is False
+    assert fetch.requests == []
+
+
+def test_reverse_geocode_network_error_is_not_cached(tmp_path):
+    fetch = FakeFetch(error=OSError("network is down"))
+    api = make_api(tmp_path, fetch_json=fetch)
+
+    first = api.reverse_geocode(35.658581, 139.745433)
+    second = api.reverse_geocode(35.658581, 139.745433)
+
+    assert first["ok"] is False
+    assert "network is down" in first["error"]
+    # A transient failure must be retried, not remembered.
+    assert second["ok"] is False
+    assert len(fetch.requests) == 2
+
+
 class FakeMovementSimulation:
     """Records calls; status() returns whatever the test arranges."""
 

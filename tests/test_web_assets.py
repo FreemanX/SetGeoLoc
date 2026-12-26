@@ -3406,12 +3406,12 @@ def test_saved_location_actions_build_the_route():
     )
     result = run_app_js(statements)
     assert result["dest"]["waypoints"] == [
-        {"latitude": 35.1, "longitude": 139.1}]
+        {"latitude": 35.1, "longitude": 139.1, "name": "Home"}]
     assert result["dest"]["gpx"] is None
     assert result["dest"]["status"] == "Destination set to Home."
     assert result["added"]["waypoints"] == [
-        {"latitude": 35.1, "longitude": 139.1},
-        {"latitude": 35.2, "longitude": 139.2},
+        {"latitude": 35.1, "longitude": 139.1, "name": "Home"},
+        {"latitude": 35.2, "longitude": 139.2, "name": "Work"},
     ]
     assert result["added"]["status"] == "Waypoint added: Work."
 
@@ -6209,3 +6209,270 @@ def test_style_elevates_the_row_menu_and_defines_its_tokens():
     assert "color: #ffffff;" in remove
     # The armed confirm state still wins over the flat base rule.
     assert "button.remove.armed {" in css
+
+
+# --- reverse geocoding: place names in the UI -------------------------
+
+
+def test_resolve_place_name_caches_and_deduplicates_in_flight_requests():
+    statements = (
+        js_page()
+        + "const pendingResolvers = [];\n"
+        + "const calls = [];\n"
+        + "window.pywebview = {api: {reverse_geocode: function (lat, lon) {\n"
+        + "  calls.push(lat + ',' + lon);\n"
+        + "  return new Promise(function (resolve) {\n"
+        + "    pendingResolvers.push(function () {\n"
+        + "      resolve({ok: true, data: {name: 'Tokyo Tower, Shibakoen'}});\n"
+        + "    });\n"
+        + "  });\n"
+        + "}}};\n"
+        + "let first, second;\n"
+        + "resolvePlaceName(35.658581, 139.745433).then(function (n) { first = n; });\n"
+        + "resolvePlaceName(35.658581, 139.745433).then(function (n) { second = n; });\n"
+        + "setTimeout(function () {\n"
+        + "  const inFlight = calls.length;\n"
+        + "  const pendingKeys = Object.keys(placeNamePending).length;\n"
+        + "  pendingResolvers.forEach(function (r) { r(); });\n"
+        + "  setTimeout(function () {\n"
+        + "    resolvePlaceName(35.658581, 139.745433).then(function (n) {\n"
+        + "      console.log(JSON.stringify({\n"
+        + "        inFlight: inFlight, pendingKeys: pendingKeys,\n"
+        + "        calls: calls.length, first: first, second: second,\n"
+        + "        cached: n, cacheKeys: Object.keys(placeNameCache)}));\n"
+        + "    });\n"
+        + "  }, 0);\n"
+        + "}, 0);"
+    )
+    result = run_app_js(statements)
+    assert result["inFlight"] == 1  # the second request joined the first
+    assert result["pendingKeys"] == 1
+    assert result["calls"] == 1  # the third call is served by the cache
+    assert result["first"] == "Tokyo Tower, Shibakoen"
+    assert result["second"] == "Tokyo Tower, Shibakoen"
+    assert result["cached"] == "Tokyo Tower, Shibakoen"
+    assert result["cacheKeys"] == ["35.6586,139.7454"]
+
+
+def test_resolve_place_name_is_null_and_silent_without_the_bridge():
+    statements = (
+        js_page()
+        + "window.pywebview = {api: {}};\n"
+        + "resolvePlaceName(1, 2).then(function (n) {\n"
+        + "  console.log(JSON.stringify({name: n,\n"
+        + "    cache: Object.keys(placeNameCache).length,\n"
+        + "    pending: Object.keys(placeNamePending).length,\n"
+        + "    log: byId('log').childNodes.length}));\n"
+        + "});"
+    )
+    result = run_app_js(statements)
+    assert result == {"name": None, "cache": 0, "pending": 0, "log": 0}
+
+
+def test_resolve_place_name_falls_back_silently_on_failure():
+    statements = (
+        js_page()
+        + "window.pywebview = {api: {reverse_geocode: function () {\n"
+        + "  return Promise.resolve({ok: false, error: 'network is down'});\n"
+        + "}}};\n"
+        + "resolvePlaceName(1, 2).then(function (n) {\n"
+        + "  console.log(JSON.stringify({name: n,\n"
+        + "    log: byId('log').childNodes.length,\n"
+        + "    cache: Object.keys(placeNameCache).length,\n"
+        + "    pending: Object.keys(placeNamePending).length}));\n"
+        + "});"
+    )
+    result = run_app_js(statements)
+    assert result["name"] is None
+    assert result["log"] == 0  # never logs a noisy error to #log
+    assert result["cache"] == 0  # a transient failure is not remembered
+    assert result["pending"] == 0
+
+
+def test_map_click_resolves_the_pin_place_name_and_popup():
+    statements = (
+        js_page("'name': el({value: ''}), 'search-input': el({value: ''})")
+        + MAP_FIXTURES
+        + CREATED_COLLECTOR
+        + "let resolveReverse = null;\n"
+        + "window.pywebview = {api: {reverse_geocode: function () {\n"
+        + "  return new Promise(function (resolve) { resolveReverse = resolve; });\n"
+        + "}}};\n"
+        + "onMapClick({latlng: {lat: 35.6586, lng: 139.7454}});\n"
+        + "const landed = {pin: {name: state.searchPin.name,\n"
+        + "  latitude: state.searchPin.latitude,\n"
+        + "  longitude: state.searchPin.longitude}, name: byId('name').value};\n"
+        + "const captured = [];\n"
+        + "searchMarker.setPopupContent = function (p) { captured.push(p); };\n"
+        + "setTimeout(function () {\n"
+        + "  resolveReverse({ok: true, data: {name: 'Tokyo Tower, Shibakoen'}});\n"
+        + "  setTimeout(function () {\n"
+        + "    const popup = captured[0];\n"
+        + "    console.log(JSON.stringify({\n"
+        + "      landedPin: landed.pin,\n"
+        + "      landedName: landed.name,\n"
+        + "      pinName: state.searchPin.name,\n"
+        + "      field: byId('name').value,\n"
+        + "      popupTitle: popup.childNodes[0].childNodes[0].textContent}));\n"
+        + "  }, 0);\n"
+        + "}, 0);"
+    )
+    result = run_app_js(statements)
+    # The pin lands immediately, before the lookup finishes.
+    assert result["landedPin"] == {
+        "name": None, "latitude": 35.6586, "longitude": 139.7454}
+    assert result["landedName"] == ""
+    assert result["pinName"] == "Tokyo Tower, Shibakoen"
+    assert result["field"] == "Tokyo Tower, Shibakoen"
+    assert result["popupTitle"] == "Tokyo Tower, Shibakoen"
+
+
+def test_resolved_pin_name_never_overwrites_typed_text():
+    statements = (
+        js_page("'name': el({value: 'My office'})")
+        + MAP_FIXTURES
+        + "let resolveReverse = null;\n"
+        + "window.pywebview = {api: {reverse_geocode: function () {\n"
+        + "  return new Promise(function (resolve) { resolveReverse = resolve; });\n"
+        + "}}};\n"
+        + "pinSearchResult({name: null, latitude: 1.5, longitude: 2.5}, null);\n"
+        + "setTimeout(function () {\n"
+        + "  resolveReverse({ok: true, data: {name: 'Somewhere'}});\n"
+        + "  setTimeout(function () {\n"
+        + "    console.log(JSON.stringify({field: byId('name').value,\n"
+        + "      pinName: state.searchPin.name}));\n"
+        + "  }, 0);\n"
+        + "}, 0);"
+    )
+    result = run_app_js(statements)
+    assert result["field"] == "My office"  # text the user typed is kept
+    assert result["pinName"] == "Somewhere"  # the pin still learns the name
+
+
+def test_resolved_pin_name_replaces_the_previous_auto_name():
+    statements = (
+        js_page("'name': el({value: ''})")
+        + MAP_FIXTURES
+        + "let resolveReverse = null;\n"
+        + "window.pywebview = {api: {reverse_geocode: function () {\n"
+        + "  return new Promise(function (resolve) { resolveReverse = resolve; });\n"
+        + "}}};\n"
+        + "pinSearchResult({name: 'First Place', latitude: 1, longitude: 2}, null);\n"
+        + "pinSearchResult({name: null, latitude: 3, longitude: 4}, null);\n"
+        + "setTimeout(function () {\n"
+        + "  resolveReverse({ok: true, data: {name: 'Second Place'}});\n"
+        + "  setTimeout(function () {\n"
+        + "    console.log(JSON.stringify({field: byId('name').value}));\n"
+        + "  }, 0);\n"
+        + "}, 0);"
+    )
+    result = run_app_js(statements)
+    assert result["field"] == "Second Place"
+
+
+def test_go_to_passes_a_resolved_place_name_as_the_history_label():
+    statements = (
+        js_page()
+        + GO_TO_STUBS
+        + "state.searchPin = {name: 'Tokyo Tower', latitude: 35.5,\n"
+        + "  longitude: 139.5};\n"
+        + "goTo();\n"
+        + "setTimeout(function () {\n"
+        + "  console.log(JSON.stringify({sent: sent}));\n"
+        + "}, 0);"
+    )
+    result = run_app_js(statements)
+    assert result["sent"] == [["u", "35.5", "139.5", "Tokyo Tower"]]
+
+
+def test_save_device_position_prefills_a_resolved_place_name():
+    statements = (
+        js_page("'name': el({value: ''})")
+        + MAP_FIXTURES
+        + "state.devicePosition = {latitude: 35.1, longitude: 139.1};\n"
+        + "window.pywebview = {api: {reverse_geocode: function () {\n"
+        + "  return Promise.resolve({ok: true, data: {name: 'Tokyo Tower'}});\n"
+        + "}}};\n"
+        + "saveDevicePosition();\n"
+        + "setTimeout(function () {\n"
+        + "  console.log(JSON.stringify({field: byId('name').value,\n"
+        + "    pinName: state.searchPin.name}));\n"
+        + "}, 0);"
+    )
+    result = run_app_js(statements)
+    assert result["field"] == "Tokyo Tower"
+    assert result["pinName"] == "Tokyo Tower"
+
+
+def test_waypoint_list_shows_resolved_place_names_with_coordinate_fallback():
+    statements = (
+        js_page()
+        + CREATED_COLLECTOR
+        + "placeNameCache[placeNameKey(1, 2)] = 'Cafe, Tokyo';\n"
+        + "const named = buildWaypointListItem("
+        "{latitude: 1, longitude: 2}, 0, false);\n"
+        + "const fallback = buildWaypointListItem("
+        "{latitude: 3, longitude: 4}, 1, false);\n"
+        + "function coordsOf(item) {\n"
+        + "  return item.childNodes.filter(function (c) {\n"
+        + "    return c.className === 'waypoint-coords'; })[0];\n"
+        + "}\n"
+        + "console.log(JSON.stringify({\n"
+        + "  namedText: coordsOf(named).textContent,\n"
+        + "  namedTitle: coordsOf(named).title,\n"
+        + "  fallbackText: coordsOf(fallback).textContent,\n"
+        + "  fallbackTitle: coordsOf(fallback).title || null}));"
+    )
+    result = run_app_js(statements)
+    assert result["namedText"] == "Cafe, Tokyo"
+    assert result["namedTitle"] == "Cafe, Tokyo (1.0000, 2.0000)"
+    assert result["fallbackText"] == "3.0000, 4.0000"
+    assert result["fallbackTitle"] is None
+
+
+def test_route_hint_shows_resolved_place_names_with_coordinate_fallback():
+    statements = (
+        js_page()
+        + "placeNameCache[placeNameKey(35.2, 139.2)] = 'Shibakoen';\n"
+        + "state.runWaypoints = [\n"
+        + "  {latitude: 35.1, longitude: 139.1, name: 'Tokyo Tower'},\n"
+        + "  {latitude: 35.2, longitude: 139.2}];\n"
+        + "const hint = routeHint();\n"
+        + "state.runWaypoints = [{latitude: 1, longitude: 2,\n"
+        + "  name: 'Cafe, Tokyo'}];\n"
+        + "const single = routeHint();\n"
+        + "state.runWaypoints = [];\n"
+        + "console.log(JSON.stringify({hint: hint, single: single,\n"
+        + "  empty: routeHint(), label: formatPointLabel(\n"
+        + "    {latitude: 5, longitude: 6})}));"
+    )
+    result = run_app_js(statements)
+    assert result["hint"] == "Waypoints: Tokyo Tower > Shibakoen"
+    assert result["single"] == "Destination: Cafe, Tokyo"
+    assert result["empty"] == "No destination: free roam."
+    assert result["label"] == "5.0000, 6.0000"
+
+
+def test_route_points_receive_background_place_names():
+    statements = (
+        js_page()
+        + "let resolveReverse = null;\n"
+        + "window.pywebview = {api: {reverse_geocode: function () {\n"
+        + "  return new Promise(function (resolve) { resolveReverse = resolve; });\n"
+        + "}}};\n"
+        + "setRunWaypoints([{latitude: 35.1, longitude: 139.1}]);\n"
+        + "state.routeWaypoints = [{latitude: 35.1, longitude: 139.1}];\n"
+        + "const before = state.runWaypoints[0].name || null;\n"
+        + "setTimeout(function () {\n"
+        + "  resolveReverse({ok: true, data: {name: 'Tokyo Tower'}});\n"
+        + "  setTimeout(function () {\n"
+        + "    console.log(JSON.stringify({before: before,\n"
+        + "      runName: state.runWaypoints[0].name,\n"
+        + "      routeName: state.routeWaypoints[0].name}));\n"
+        + "  }, 0);\n"
+        + "}, 0);"
+    )
+    result = run_app_js(statements)
+    assert result["before"] is None
+    assert result["runName"] == "Tokyo Tower"
+    assert result["routeName"] == "Tokyo Tower"

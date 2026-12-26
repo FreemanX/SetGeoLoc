@@ -102,9 +102,74 @@ def _waypoint_coordinates(points):
 # --- Nominatim place search -------------------------------------------
 
 NOMINATIM_SEARCH_URL = "https://nominatim.openstreetmap.org/search"
+NOMINATIM_REVERSE_URL = "https://nominatim.openstreetmap.org/reverse"
 NOMINATIM_TIMEOUT_S = 10.0
 NOMINATIM_LIMIT = 5
+# The reverse-geocode cache is keyed by the coordinate rounded to four
+# decimals (~11 m), so this cap bounds how many spots are remembered.
+REVERSE_CACHE_MAX = 500
 LOG_PAGE_PATH = Path(__file__).parent / "web" / "log.html"
+
+# Address keys that name a place, most specific first, and the wider
+# locality keys used to disambiguate it.
+_PLACE_PRIMARY_KEYS = (
+    "amenity", "tourism", "leisure", "shop", "building", "road",
+    "pedestrian", "neighbourhood", "suburb", "quarter",
+)
+_PLACE_LOCALITY_KEYS = (
+    "city", "town", "village", "municipality", "county", "state",
+)
+
+
+def _first_non_empty(*values):
+    """The first non-empty string in values, stripped, or None."""
+    for value in values:
+        if isinstance(value, str):
+            text = value.strip()
+            if text:
+                return text
+    return None
+
+
+def _short_place_name(payload):
+    """A concise place name and the full display name from a reverse reply.
+
+    Returns (short_name, display_name); both are None when Nominatim
+    cannot name the point (open ocean) or the payload is malformed.
+    """
+    if not isinstance(payload, dict) or payload.get("error"):
+        return (None, None)
+    display_name = payload.get("display_name") or None
+    address = payload.get("address")
+    if not isinstance(address, dict):
+        address = {}
+    primary = _first_non_empty(
+        payload.get("name"),
+        *[address.get(key) for key in _PLACE_PRIMARY_KEYS],
+    )
+    # A suburb equal to the primary name would repeat it; drop it so the
+    # next locality key (city, town, ...) can disambiguate instead.
+    suburb = _first_non_empty(address.get("suburb"))
+    if primary and suburb and suburb.lower() == primary.lower():
+        suburb = None
+    locality = _first_non_empty(
+        suburb,
+        *[address.get(key) for key in _PLACE_LOCALITY_KEYS],
+    )
+    if primary and locality:
+        if locality.lower() in primary.lower():
+            short_name = primary
+        else:
+            short_name = f"{primary}, {locality}"
+    else:
+        short_name = primary or locality
+    # Nothing specific in the address: fall back to the first two parts
+    # of the display name, which is the most memorable slice of it.
+    if not short_name and display_name:
+        parts = [part.strip() for part in display_name.split(",") if part.strip()]
+        if parts:
+            short_name = ", ".join(parts[:2])
+    return (short_name, display_name)
 
 # --- GPX import/export -------------------------------------------------
 
@@ -154,6 +219,11 @@ class Api:
         self._position_lock = threading.Lock()
         self._last_applied = {}
         self._last_udid = None
+        # Reverse-geocode results, keyed by the coordinate rounded to
+        # four decimals; the lock guards the cache for the pywebview
+        # worker threads.
+        self._reverse_lock = threading.Lock()
+        self._reverse_cache = {}
         # Guards against a timed-out MovementSimulation thread finishing a devicectl
         # call after set_location/set_coordinates/clear_location stopped it.
         self._accept_sim_position = False
@@ -773,6 +843,48 @@ class Api:
             ])
         except Exception as exc:
             return _fail(f"Place search failed: {exc}")
+
+    def reverse_geocode(self, latitude, longitude):
+        """The place name at a point, from Nominatim's reverse endpoint.
+
+        A small in-memory cache keyed by the coordinate rounded to four
+        decimals (~11 m) absorbs repeat lookups of the same spot. A
+        network failure is reported as a failure; a point Nominatim
+        cannot name (open ocean) is a successful empty answer.
+        """
+        try:
+            lat = _to_float(latitude, "Latitude")
+            lon = _to_float(longitude, "Longitude")
+            validate_coordinates(lat, lon)
+        except Exception as exc:
+            return _fail(exc)
+        key = (round(lat, 4), round(lon, 4))
+        with self._reverse_lock:
+            cached = self._reverse_cache.get(key)
+        if cached is not None:
+            return _ok(dict(cached))
+        try:
+            params = urllib.parse.urlencode({
+                "lat": f"{lat:.6f}",
+                "lon": f"{lon:.6f}",
+                "format": "jsonv2",
+                "zoom": "16",
+            })
+            payload = self._fetch_json(
+                f"{NOMINATIM_REVERSE_URL}?{params}",
+                {"User-Agent": routing.USER_AGENT},
+            )
+        except Exception as exc:
+            _LOGGER.warning("reverse geocode failed: %s", exc)
+            return _fail(f"Reverse geocode failed: {exc}")
+        short_name, display_name = _short_place_name(payload)
+        result = {"name": short_name, "display_name": display_name}
+        with self._reverse_lock:
+            if len(self._reverse_cache) >= REVERSE_CACHE_MAX:
+                # Dicts keep insertion order, so the oldest key goes first.
+                self._reverse_cache.pop(next(iter(self._reverse_cache)))
+            self._reverse_cache[key] = result
+        return _ok(result)
 
     def set_routing_profile(self, profile):
         """Point route planning at one of the named routing profiles."""

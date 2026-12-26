@@ -523,8 +523,11 @@ function buildWaypointListItem(point, index, simulatingRoute) {
 
   const coords = document.createElement('span');
   coords.className = 'waypoint-coords';
-  coords.textContent = fmtCoord(point.latitude) + ', ' +
+  const coordsText = fmtCoord(point.latitude) + ', ' +
     fmtCoord(point.longitude);
+  const placeName = humanReadablePointName(point);
+  coords.textContent = placeName || coordsText;
+  if (placeName) coords.title = placeName + ' (' + coordsText + ')';
   coords.addEventListener('click', function (event) {
     stopMapEvent(event);
     if (map && typeof map.panTo === 'function') {
@@ -982,7 +985,8 @@ function waypointPopup(point, index) {
   header.className = 'popup-header';
   const title = document.createElement('strong');
   title.className = 'popup-title';
-  title.textContent = 'Waypoint #' + (index + 1);
+  title.textContent = 'Waypoint #' + (index + 1) +
+    (point.name ? ' \u00b7 ' + point.name : '');
   const coords = document.createElement('div');
   coords.className = 'popup-coords';
   coords.textContent = fmtCoord(point.latitude) + ', ' +
