@@ -29,6 +29,15 @@ USER_AGENT = "set-geo-loc/0.1 (open-source testing tool)"
 
 OSRM_BASE_URL = "https://router.project-osrm.org/route/v1/driving"
 
+# Named routing profiles the app can switch between. Every endpoint is
+# OSRM-compatible, so plan_leg/plan_route work unchanged. "driving" is
+# the existing default; foot and bike use the public OSM.de instances.
+ROUTING_PROFILES = {
+    "driving": OSRM_BASE_URL,
+    "foot": "https://routing.openstreetmap.de/routed-foot/route/v1/foot",
+    "bike": "https://routing.openstreetmap.de/routed-bike/route/v1/bike",
+}
+
 # One leg targets a destination whose straight-line distance scales with
 # the simulation speed: speed_kmh * LEG_METERS_PER_KMH, randomized +/-20%
 # and clamped to a sane range, so a leg lasts a few minutes at any speed

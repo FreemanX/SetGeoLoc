@@ -3,11 +3,11 @@ running through a city.
 
 Movement model: the run is a sequence of legs. With a route planner
 injected, each leg follows a planned road polyline (see routing.py):
-every step advances speed * STEP_SECONDS meters along the path, and
+every step advances speed * step interval meters along the path, and
 turns happen naturally at the waypoints. When no planner is injected,
 or when planning a leg fails, the leg falls back to the "city-block
-random walk": every step the runner advances STEP_SECONDS worth of
-travel along a heading. The heading drifts by small random noise each
+random walk": every step the runner advances the step interval's worth
+of travel along a heading. The heading drifts by small random noise each
 step, and every TURN_MIN_M..TURN_MAX_M meters a turn of a random
 multiple of ~90 degrees (plus jitter) mimics a corner between city
 blocks.
@@ -41,9 +41,13 @@ CONNECTION_ERROR_MARKERS = ("remoteService", "remote process")
 CONNECTION_HINT = (" The iPhone may be locked or asleep; keep it unlocked "
                    "and awake during a run.")
 
-# A devicectl set takes about a second; the step interval must exceed it
-# so the device is never asked to move while a previous set still runs.
+# A devicectl set takes about a second; the default step interval must
+# exceed it so the device is never asked to move while a previous set
+# still runs. STEP_SECONDS is the default; a run may set any interval in
+# [STEP_MIN_SECONDS, STEP_MAX_SECONDS] instead.
 STEP_SECONDS = 3.0
+STEP_MIN_SECONDS = 1.0
+STEP_MAX_SECONDS = 10.0
 
 EARTH_RADIUS_M = 6371000.0
 HEADING_NOISE_RAD = math.radians(3.0)
@@ -70,7 +74,7 @@ JOIN_TIMEOUT_SECONDS = STEP_SECONDS + 5.0
 
 # Sane running speeds; validated at the API edge (api.start_movement_simulation).
 SPEED_MIN_KMH = 0.5
-SPEED_MAX_KMH = 40.0
+SPEED_MAX_KMH = 160.0
 
 # Pre-fetch lead time: when the remaining distance on the current leg
 # drops below this many seconds of travel, the next leg is planned in
@@ -213,6 +217,11 @@ class MovementSimulation:
         self._lon = None
         self._heading = 0.0
         self._speed_kmh = None
+        # The run's step interval (default STEP_SECONDS) and the udid it
+        # is moving, reported by status() so a client can tell which
+        # device an active simulation belongs to.
+        self._step_seconds = STEP_SECONDS
+        self._udid = None
         self._distance_m = 0.0
         self._distance_since_turn = 0.0
         self._next_turn_m = 0.0
@@ -264,7 +273,7 @@ class MovementSimulation:
 
     def start(self, udid, latitude, longitude, speed_kmh, dest=None, loop=False,
               natural_motion=False, stationary_drift=False, gpx_points=None,
-              waypoints=None):
+              waypoints=None, step_seconds=None):
         """Start a run from the given position; stops any active run.
 
         With waypoints (a list of (lat, lon)), the run follows planned
@@ -279,7 +288,18 @@ class MovementSimulation:
         (a list of (lat, lon)) replaces planning entirely: the run
         follows the imported polyline, stops at its last point, or
         restarts it when loop is set.
+
+        step_seconds overrides the step interval for this run; None uses
+        STEP_SECONDS. It must lie within [STEP_MIN_SECONDS,
+        STEP_MAX_SECONDS].
         """
+        if step_seconds is None:
+            step_seconds = STEP_SECONDS
+        elif not STEP_MIN_SECONDS <= step_seconds <= STEP_MAX_SECONDS:
+            raise ValueError(
+                "Step interval must be between "
+                f"{STEP_MIN_SECONDS} and {STEP_MAX_SECONDS} seconds."
+            )
         gpx_path = None
         gpx_list = None
         if gpx_points:
@@ -295,6 +315,8 @@ class MovementSimulation:
             self._lat = latitude
             self._lon = longitude
             self._speed_kmh = speed_kmh
+            self._step_seconds = step_seconds
+            self._udid = udid
             self._distance_m = 0.0
             self._distance_since_turn = 0.0
             self._heading = self._rng.uniform(0.0, 2.0 * math.pi)
@@ -389,6 +411,17 @@ class MovementSimulation:
             )
         with self._lock:
             self._speed_kmh = speed_kmh
+        self._notify_status()
+
+    def set_step_seconds(self, seconds):
+        """Change the run's step interval live; it applies from the next step."""
+        if not STEP_MIN_SECONDS <= seconds <= STEP_MAX_SECONDS:
+            raise ValueError(
+                "Step interval must be between "
+                f"{STEP_MIN_SECONDS} and {STEP_MAX_SECONDS} seconds."
+            )
+        with self._lock:
+            self._step_seconds = seconds
         self._notify_status()
 
     def set_waypoints(self, waypoints):
@@ -508,6 +541,13 @@ class MovementSimulation:
             else:
                 elapsed = self._clock() - self._started_at - self._pause_offset
             started = self._start is not None
+            remaining_m = self._remaining_distance_m()
+            eta_s = (
+                remaining_m / (self._speed_kmh / 3.6)
+                if (remaining_m is not None and self._speed_kmh
+                    and self._speed_kmh > 0)
+                else None
+            )
             return {
                 "running": self._running,
                 "start": (
@@ -532,7 +572,37 @@ class MovementSimulation:
                     for point in self._remaining_waypoints()
                 ],
                 "error": self._error,
+                "udid": self._udid if self._running else None,
+                "step_seconds": self._step_seconds,
+                "remaining_m": remaining_m,
+                "eta_s": eta_s,
             }
+
+    def _remaining_distance_m(self):
+        """Meters still to travel on the active run, or None.
+
+        The run's lock is held by the caller. None means the distance is
+        unknown or meaningless: not running, stationary drift, or free
+        wandering with no target. A GPX run reports the rest of its
+        polyline; a routed run adds the straight-line legs between the
+        remaining waypoints after the current target. A looping run on
+        its way back to the start has no more waypoints to chain.
+        """
+        if not self._running or self._stationary_drift:
+            return None
+        if self._gpx_mode and self._path is not None:
+            return max(0.0, self._leg_total - self._leg_traveled)
+        if self._target is None:
+            return None
+        if self._path is not None:
+            remaining = max(0.0, self._leg_total - self._leg_traveled)
+        else:
+            remaining = haversine_m((self._lat, self._lon), self._target)
+        if not self._returning:
+            points = [self._target] + list(self._waypoints[self._waypoint_index + 1:])
+            for before, after in zip(points, points[1:]):
+                remaining += haversine_m(before, after)
+        return remaining
 
     def _remaining_waypoints(self):
         """The run's waypoints still ahead, in order.
@@ -598,7 +668,9 @@ class MovementSimulation:
         if not stop_flag.is_set():
             self._begin_leg(stop_flag)
         while not stop_flag.is_set():
-            self._sleep(STEP_SECONDS)
+            with self._lock:
+                step_seconds = self._step_seconds
+            self._sleep(step_seconds)
             self._wait_while_paused(stop_flag)
             if stop_flag.is_set():
                 break
@@ -821,7 +893,7 @@ class MovementSimulation:
             if self._path is None or self._gpx_mode:
                 return
             remaining = self._leg_total - self._leg_traveled
-            step_m = self._speed_kmh / 3.6 * STEP_SECONDS
+            step_m = self._speed_kmh / 3.6 * self._step_seconds
             # A leg no longer than the lead window is planned
             # synchronously; there is no lead time to hide.
             if self._leg_total <= PREFETCH_LEAD_SECONDS * step_m:
@@ -927,7 +999,7 @@ class MovementSimulation:
                 # Paused at a sharp turn: hold position this step.
                 self._skip_steps_remaining -= 1
                 return (self._lat, self._lon), False
-            step_m = self._speed_kmh / 3.6 * STEP_SECONDS
+            step_m = self._speed_kmh / 3.6 * self._step_seconds
             if self._natural_motion:
                 # Natural motion: human pacing varies from step to step.
                 step_m *= self._rng.uniform(

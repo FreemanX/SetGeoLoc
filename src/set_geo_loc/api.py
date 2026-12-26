@@ -16,7 +16,13 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 
 from . import applog, devicectl, routing, timezones
-from .movement import SPEED_MAX_KMH, SPEED_MIN_KMH, MovementSimulation
+from .movement import (
+    SPEED_MAX_KMH,
+    SPEED_MIN_KMH,
+    STEP_MAX_SECONDS,
+    STEP_MIN_SECONDS,
+    MovementSimulation,
+)
 from .store import LocationStore, StoreError, validate_coordinates
 
 
@@ -154,8 +160,10 @@ class Api:
         self._log_window = None
         # Route-planning endpoint; set_routing_url points it at a custom
         # OSRM-compatible server. Read per request, so a change applies
-        # from the next planned leg on.
+        # from the next planned leg on. _routing_profile names the
+        # endpoint (a ROUTING_PROFILES key, or "custom").
         self._routing_url = routing.OSRM_BASE_URL
+        self._routing_profile = "driving"
         # Event push: attach_window(window) pushes to the live page; the
         # emit_event seam (tests) collects events instead. Neither is
         # required: without one, the frontend falls back to polling.
@@ -586,6 +594,143 @@ class Api:
         except Exception as exc:
             return _fail(exc)
 
+    def device_statuses(self):
+        """Per-device positions and which device is actively simulating.
+
+        Every device the app has set a position on is reported; an
+        active simulation whose device is not yet recorded is included
+        too, so the frontend sees it as soon as it starts.
+        """
+        try:
+            status = self._movement_simulation.status()
+            with self._position_lock:
+                snapshot = dict(self._last_applied)
+            active_udid = status.get("udid")
+            if status.get("running") and active_udid and active_udid not in snapshot:
+                current = status.get("current")
+                if current is not None:
+                    snapshot[active_udid] = (current["lat"], current["lon"])
+            simulating = bool(status.get("running"))
+            return _ok({
+                udid: {
+                    "latitude": latitude,
+                    "longitude": longitude,
+                    "simulating": simulating and active_udid == udid,
+                }
+                for udid, (latitude, longitude) in snapshot.items()
+            })
+        except Exception as exc:
+            return _fail(exc)
+
+    def set_location_all(self, location_id, udids=None):
+        """Apply a saved location to several devices at once.
+
+        Without udids, the target devices are the connected booted ones
+        (falling back to booted devices). Per-device failures are
+        reported in errors while the successful ones are applied.
+        """
+        try:
+            record = self._find_location(location_id)
+            targets = self._resolve_target_udids(udids)
+            if not targets:
+                return _fail("No connected devices found.")
+            # An active movement run would overwrite the applied
+            # locations; stop it once before the loop.
+            with self._position_lock:
+                self._accept_sim_position = False
+            self._movement_simulation.stop()
+            applied = []
+            errors = {}
+            for udid in targets:
+                try:
+                    devicectl.set_location(
+                        udid, record["latitude"], record["longitude"],
+                        runner=self._runner,
+                    )
+                    applied.append(udid)
+                    with self._position_lock:
+                        self._last_applied[udid] = (
+                            record["latitude"], record["longitude"]
+                        )
+                        self._last_udid = udid
+                except Exception as exc:
+                    errors[udid] = str(exc)
+            if not applied:
+                return _fail(f"Could not set the location on any device: {errors}")
+            self._record_history(
+                record["name"], record["latitude"], record["longitude"]
+            )
+            return _ok({"name": record["name"], "applied": applied,
+                        "errors": errors})
+        except Exception as exc:
+            return _fail(exc)
+
+    def set_coordinates_all(self, latitude, longitude, udids=None, label=None):
+        """Send a raw point to several devices at once.
+
+        Without udids, the target devices are the connected booted ones
+        (falling back to booted devices). Per-device failures are
+        reported in errors while the successful ones are applied.
+        """
+        try:
+            lat = _to_float(latitude, "Latitude")
+            lon = _to_float(longitude, "Longitude")
+            validate_coordinates(lat, lon)
+            targets = self._resolve_target_udids(udids)
+            if not targets:
+                return _fail("No connected devices found.")
+            with self._position_lock:
+                self._accept_sim_position = False
+            self._movement_simulation.stop()
+            applied = []
+            errors = {}
+            for udid in targets:
+                try:
+                    devicectl.set_location(udid, lat, lon, runner=self._runner)
+                    applied.append(udid)
+                    with self._position_lock:
+                        self._last_applied[udid] = (lat, lon)
+                        self._last_udid = udid
+                except Exception as exc:
+                    errors[udid] = str(exc)
+            if not applied:
+                return _fail(f"Could not set the location on any device: {errors}")
+            self._record_history(label, lat, lon)
+            return _ok({"applied": applied, "errors": errors})
+        except Exception as exc:
+            return _fail(exc)
+
+    def _resolve_target_udids(self, udids):
+        """Target device udids: the given ones, or the connected booted ones.
+
+        A given list is deduplicated preserving order and drops empty
+        entries. Without one, devicectl is asked for the connected
+        booted devices; when none are connected, the booted devices are
+        used instead.
+        """
+        if udids is not None:
+            targets = []
+            for udid in udids:
+                text = str(udid).strip()
+                if text and text not in targets:
+                    targets.append(text)
+            return targets
+        devices = devicectl.list_devices(runner=self._runner)
+        connected = [
+            device["udid"]
+            for device in devices
+            if device.get("udid")
+            and device.get("connection_state") == "connected"
+            and device.get("boot_state") == "booted"
+        ]
+        if connected:
+            return connected
+        return [
+            device["udid"]
+            for device in devices
+            if device.get("udid") and device.get("boot_state") == "booted"
+        ]
+
     def store_change_token(self):
         """A token that changes when the locations file changes on disk."""
         try:
@@ -629,19 +774,38 @@ class Api:
         except Exception as exc:
             return _fail(f"Place search failed: {exc}")
 
+    def set_routing_profile(self, profile):
+        """Point route planning at one of the named routing profiles."""
+        key = str(profile).strip().lower() if profile is not None else ""
+        if key not in routing.ROUTING_PROFILES:
+            return _fail(f"Unknown routing profile {profile!r}.")
+        self._routing_profile = key
+        self._routing_url = routing.ROUTING_PROFILES[key]
+        if hasattr(self._movement_simulation, "replan"):
+            self._movement_simulation.replan()
+        return _ok({"profile": key, "url": self._routing_url})
+
     def set_routing_url(self, url):
         """Point route planning at a custom OSRM-compatible endpoint."""
         text = str(url).strip() if url is not None else ""
         if not text.startswith("http://") and not text.startswith("https://"):
             return _fail("The routing URL must start with http:// or https://.")
         self._routing_url = text
+        # A URL that matches a named profile keeps that profile; any
+        # other custom endpoint is labelled "custom".
+        self._routing_profile = "custom"
+        for key, value in routing.ROUTING_PROFILES.items():
+            if value == text:
+                self._routing_profile = key
+                break
         if hasattr(self._movement_simulation, "replan"):
             self._movement_simulation.replan()
         return _ok({"url": text})
 
     def start_movement_simulation(self, udid, speed_kmh, dest_latitude=None,
                        dest_longitude=None, loop=False, natural_motion=False,
-                       stationary_drift=False, gpx_points=None, waypoints=None):
+                       stationary_drift=False, gpx_points=None, waypoints=None,
+                       step_seconds=None):
         """Start the movement simulation from the last applied position.
 
         There is no start-from argument on purpose: devicectl cannot report
@@ -654,7 +818,8 @@ class Api:
         natural_motion adds per-step speed variation and brief pauses at
         sharp turns; stationary_drift keeps the device wandering near the
         start; gpx_points (e.g. from import_gpx) replaces road planning
-        with the imported route.
+        with the imported route; step_seconds overrides the step interval
+        (within [STEP_MIN_SECONDS, STEP_MAX_SECONDS]).
         """
         with self._position_lock:
             last_applied = self._last_applied.get(udid)
@@ -696,6 +861,11 @@ class Api:
                 options["gpx_points"] = gpx
             if route:
                 options["waypoints"] = route
+            if step_seconds is not None:
+                options["step_seconds"] = _to_ranged_float(
+                    step_seconds, "Step interval (s)",
+                    STEP_MIN_SECONDS, STEP_MAX_SECONDS,
+                )
             self._movement_simulation.start(udid, latitude, longitude, speed, **options)
             return _ok(self._movement_simulation.status())
         except Exception as exc:
@@ -713,6 +883,18 @@ class Api:
         """Continue a paused run; paused time is not counted."""
         try:
             self._movement_simulation.resume()
+            return _ok(self._movement_simulation.status())
+        except Exception as exc:
+            return _fail(exc)
+
+    def set_movement_simulation_step_seconds(self, step_seconds):
+        """Change the active run's step interval live."""
+        try:
+            seconds = _to_ranged_float(
+                step_seconds, "Step interval (s)",
+                STEP_MIN_SECONDS, STEP_MAX_SECONDS,
+            )
+            self._movement_simulation.set_step_seconds(seconds)
             return _ok(self._movement_simulation.status())
         except Exception as exc:
             return _fail(exc)

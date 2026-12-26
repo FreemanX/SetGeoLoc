@@ -12,7 +12,13 @@ import time
 import pytest
 
 from set_geo_loc.devicectl import DeviceCtlError
-from set_geo_loc.movement import MovementSimulation, PAUSE_POLL_SECONDS, STEP_SECONDS
+from set_geo_loc.movement import (
+    MovementSimulation,
+    PAUSE_POLL_SECONDS,
+    STEP_MAX_SECONDS,
+    STEP_MIN_SECONDS,
+    STEP_SECONDS,
+)
 
 
 class RecordingSetter:
@@ -284,6 +290,10 @@ def test_idle_status_shape():
         "destination": None,
         "waypoints": [],
         "error": None,
+        "udid": None,
+        "step_seconds": STEP_SECONDS,
+        "remaining_m": None,
+        "eta_s": None,
     }
 
 
@@ -824,13 +834,13 @@ def test_set_speed_changes_the_step_size_live():
 def test_set_speed_rejects_out_of_range_values():
     player = MovementSimulation(set_position=RecordingSetter())
 
-    for bad in (0.0, 0.4, 40.1, -1.0):
+    for bad in (0.0, 0.4, 160.1, -1.0):
         with pytest.raises(ValueError):
             player.set_speed(bad)
 
     # The bounds are inclusive, and idle players accept a new speed.
     player.set_speed(0.5)
-    player.set_speed(40.0)
+    player.set_speed(160.0)
 
 
 def test_planned_path_reports_the_route_ahead_of_the_device():
@@ -1471,3 +1481,180 @@ def test_a_raising_status_listener_never_crashes_the_run():
     assert status["running"] is False
     assert status["error"] is None
     assert len(setter.calls) == 4  # the start position plus three steps
+
+
+# --- higher speed cap, step interval, remaining distance and ETA ---------
+
+
+def test_speed_accepts_up_to_160_kmh_and_rejects_more():
+    player = MovementSimulation(set_position=RecordingSetter())
+
+    player.set_speed(160.0)
+    assert player.status()["speed_kmh"] == 160.0
+
+    with pytest.raises(ValueError):
+        player.set_speed(160.5)
+    assert player.status()["speed_kmh"] == 160.0
+
+
+def test_start_accepts_a_custom_step_seconds():
+    # 36 km/h = 10 m/s, so a 2 s step advances 20 m instead of the
+    # default 3 s step's 30 m.
+    setter = RecordingSetter()
+    stopper = StopAfter(2)
+    player = MovementSimulation(
+        set_position=setter,
+        rng=random.Random(1),
+        sleep=stopper,
+        clock=lambda: 0.0,
+    )
+    stopper.player = player
+
+    player.start("UDID", 35.0, 139.0, 36.0, step_seconds=2.0)
+    wait_until_stopped(player)
+
+    status = player.status()
+    assert status["distance_m"] == pytest.approx(40.0)
+    assert status["step_seconds"] == 2.0
+
+
+def test_start_rejects_step_seconds_out_of_range():
+    player = MovementSimulation(set_position=RecordingSetter())
+
+    for bad in (STEP_MIN_SECONDS - 0.5, STEP_MAX_SECONDS + 0.5, -1.0):
+        with pytest.raises(ValueError):
+            player.start("UDID", 35.0, 139.0, 36.0, step_seconds=bad)
+    assert player.status()["running"] is False
+
+
+def test_set_step_seconds_updates_the_run_live():
+    gate = GatedSleep()
+    player = MovementSimulation(
+        set_position=RecordingSetter(),
+        rng=random.Random(1),
+        sleep=gate,
+        clock=lambda: 0.0,
+    )
+
+    player.start("UDID", 35.0, 139.0, 36.0)
+    assert gate.entered.wait(timeout=2.0)
+    assert player.status()["step_seconds"] == STEP_SECONDS
+
+    player.set_step_seconds(5.0)
+    assert player.status()["step_seconds"] == 5.0
+
+    for bad in (STEP_MIN_SECONDS - 0.5, STEP_MAX_SECONDS + 0.5, -1.0):
+        with pytest.raises(ValueError):
+            player.set_step_seconds(bad)
+    assert player.status()["step_seconds"] == 5.0
+
+    player.request_stop()
+    gate.release.set()
+    wait_until_stopped(player)
+
+
+def test_remaining_distance_and_eta_for_a_routed_route():
+    # A multi-waypoint run reports the rest of the active leg plus the
+    # straight-line hops between the waypoints still ahead.
+    waypoints = [(35.001, 139.0), (35.002, 139.0)]
+    gate = GatedSleep()
+    player = MovementSimulation(
+        set_position=RecordingSetter(),
+        rng=random.Random(1),
+        sleep=gate,
+        clock=lambda: 0.0,
+        plan_dest=lambda lat, lon, dlat, dlon, speed: [(lat, lon), (dlat, dlon)],
+    )
+
+    player.start("UDID", 35.0, 139.0, 36.0, waypoints=waypoints)
+    assert gate.entered.wait(timeout=2.0)
+
+    expected = (
+        haversine_m((35.0, 139.0), waypoints[0])
+        + haversine_m(waypoints[0], waypoints[1])
+    )
+    status = player.status()
+    assert status["udid"] == "UDID"
+    assert status["remaining_m"] == pytest.approx(expected)
+    assert status["eta_s"] == pytest.approx(expected / (36.0 / 3.6))
+
+    # One step closes the remaining distance; the run is still running.
+    gate.release.set()
+    wait_for(lambda: player.status()["distance_m"] > 0.0)
+    later = player.status()
+    assert later["remaining_m"] < expected
+    assert later["remaining_m"] > 0.0
+
+    player.request_stop()
+    gate.release.set()
+    wait_until_stopped(player)
+
+    stopped = player.status()
+    assert stopped["remaining_m"] is None
+    assert stopped["eta_s"] is None
+    assert stopped["udid"] is None
+
+
+def test_remaining_distance_and_eta_for_a_gpx_route():
+    points = [(35.0, 139.0), (35.001, 139.0), (35.002, 139.0)]
+    total = (
+        haversine_m(points[0], points[1]) + haversine_m(points[1], points[2])
+    )
+    gate = GatedSleep()
+    player = MovementSimulation(
+        set_position=RecordingSetter(),
+        rng=random.Random(1),
+        sleep=gate,
+        clock=lambda: 0.0,
+    )
+
+    player.start("UDID", 35.0, 139.0, 36.0, gpx_points=points)
+    assert gate.entered.wait(timeout=2.0)
+
+    status = player.status()
+    assert status["following_roads"] is True
+    assert status["remaining_m"] == pytest.approx(total)
+    assert status["eta_s"] == pytest.approx(total / (36.0 / 3.6))
+
+    player.request_stop()
+    gate.release.set()
+    wait_until_stopped(player)
+    assert player.status()["remaining_m"] is None
+
+
+def test_remaining_distance_is_none_for_free_roam_stationary_drift_and_idle():
+    player = MovementSimulation(set_position=RecordingSetter())
+    assert player.status()["remaining_m"] is None
+    assert player.status()["eta_s"] is None
+    assert player.status()["udid"] is None
+
+    roam_gate = GatedSleep()
+    roam = MovementSimulation(
+        set_position=RecordingSetter(),
+        rng=random.Random(1),
+        sleep=roam_gate,
+        clock=lambda: 0.0,
+    )
+    roam.start("UDID", 35.0, 139.0, 36.0)
+    assert roam_gate.entered.wait(timeout=2.0)
+    assert roam.status()["remaining_m"] is None
+    assert roam.status()["eta_s"] is None
+    assert roam.status()["udid"] == "UDID"
+    roam.request_stop()
+    roam_gate.release.set()
+    wait_until_stopped(roam)
+
+    drift_gate = GatedSleep()
+    drift = MovementSimulation(
+        set_position=RecordingSetter(),
+        rng=random.Random(1),
+        sleep=drift_gate,
+        clock=lambda: 0.0,
+    )
+    drift.start("UDID", 35.0, 139.0, 36.0, stationary_drift=True)
+    assert drift_gate.entered.wait(timeout=2.0)
+    assert drift.status()["remaining_m"] is None
+    assert drift.status()["eta_s"] is None
+    drift.request_stop()
+    drift_gate.release.set()
+    wait_until_stopped(drift)

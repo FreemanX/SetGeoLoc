@@ -492,6 +492,10 @@ def test_movement_simulation_status_before_any_run_is_idle(tmp_path):
             "destination": None,
             "waypoints": [],
             "error": None,
+            "udid": None,
+            "step_seconds": 3.0,
+            "remaining_m": None,
+            "eta_s": None,
         },
     }
 
@@ -610,7 +614,7 @@ def test_start_movement_simulation_rejects_speed_out_of_range(tmp_path):
     api = make_api(tmp_path, movement_simulation=movement_simulation)
     set_a_location(api)
 
-    for bad in ("0", "0.4", "41", "-3", "abc"):
+    for bad in ("0", "0.4", "161", "-3", "abc"):
         result = api.start_movement_simulation(UDID, bad)
         assert result["ok"] is False, bad
         assert "Speed" in result["error"], bad
@@ -1028,7 +1032,7 @@ def test_set_movement_simulation_speed_validates_and_delegates(tmp_path):
     assert result["ok"] is True
     assert movement_simulation.calls[-1] == ("set_speed", 20.0)
 
-    for bad in ("0", "41", "abc"):
+    for bad in ("0", "161", "abc"):
         result = api.set_movement_simulation_speed(bad)
         assert result["ok"] is False, bad
         assert "Speed" in result["error"], bad
@@ -1990,3 +1994,327 @@ def test_a_history_failure_does_not_break_applying_a_location(tmp_path, monkeypa
 
     assert result["ok"] is True
     assert result["data"] == {"name": "Tokyo"}
+
+
+# --- Section 3: routing profiles, step interval, multi-device APIs -----
+
+
+class ReplanMovementSimulation(FakeMovementSimulation):
+    """Fake player that records replan() calls from a routing switch."""
+
+    def __init__(self):
+        super().__init__()
+        self.replanned = 0
+
+    def replan(self):
+        self.replanned += 1
+
+
+class StepMovementSimulation(FakeMovementSimulation):
+    """Fake player that supports the live step-interval setter."""
+
+    def set_step_seconds(self, seconds):
+        self.calls.append(("set_step_seconds", seconds))
+        self.status_result = {**self.status_result, "step_seconds": seconds}
+
+
+class SelectiveFailRunner(FakeRunner):
+    """Runner that fails devicectl for the named devices only."""
+
+    def __init__(self, fail_udids=()):
+        super().__init__()
+        self.fail_udids = set(fail_udids)
+
+    def __call__(self, argv):
+        self.calls.append(list(argv))
+        device = argv[argv.index("--device") + 1] if "--device" in argv else ""
+        if device in self.fail_udids:
+            return subprocess.CompletedProcess(argv, 1, "", "ERROR: no such device")
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+
+def _device_payload(*devices):
+    """A devicectl list-devices payload from (udid, boot_state, connection)."""
+    return {
+        "result": {
+            "devices": [
+                {
+                    "identifier": f"core-{udid}",
+                    "properties": {
+                        "state": {"name": udid, "bootState": boot_state},
+                        "hardware": {"udid": udid, "reality": "physical"},
+                        "connection": {"state": connection},
+                    },
+                }
+                for udid, boot_state, connection in devices
+            ]
+        }
+    }
+
+
+def test_set_routing_profile_switches_between_named_profiles(tmp_path):
+    movement_simulation = ReplanMovementSimulation()
+    api = make_api(tmp_path, movement_simulation=movement_simulation)
+
+    for profile, url in (
+        ("driving", "https://router.project-osrm.org/route/v1/driving"),
+        ("foot", "https://routing.openstreetmap.de/routed-foot/route/v1/foot"),
+        ("bike", "https://routing.openstreetmap.de/routed-bike/route/v1/bike"),
+    ):
+        result = api.set_routing_profile(profile)
+
+        assert result == {"ok": True, "data": {"profile": profile, "url": url}}
+        assert api._routing_url == url
+        assert api._routing_profile == profile
+
+    # Case and surrounding whitespace are ignored.
+    assert api.set_routing_profile("  FOOT  ")["data"]["profile"] == "foot"
+    assert movement_simulation.replanned == 4
+
+
+def test_set_routing_profile_rejects_unknown_profiles(tmp_path):
+    movement_simulation = ReplanMovementSimulation()
+    api = make_api(tmp_path, movement_simulation=movement_simulation)
+
+    for bad in ("walking", "", None, 42):
+        result = api.set_routing_profile(bad)
+
+        assert result["ok"] is False, bad
+        assert "routing profile" in result["error"], bad
+
+    assert api._routing_url == "https://router.project-osrm.org/route/v1/driving"
+    assert api._routing_profile == "driving"
+    assert movement_simulation.replanned == 0
+
+
+def test_set_routing_url_labels_named_and_custom_profiles(tmp_path):
+    api = make_api(tmp_path)
+
+    api.set_routing_url("https://routing.openstreetmap.de/routed-foot/route/v1/foot")
+    assert api._routing_profile == "foot"
+
+    api.set_routing_url("http://localhost:5000/route/v1/driving")
+    assert api._routing_profile == "custom"
+
+
+def test_start_movement_simulation_forwards_step_seconds(tmp_path):
+    movement_simulation = KwargsMovementSimulation()
+    api = make_api(tmp_path, movement_simulation=movement_simulation)
+    set_a_location(api, lat="35.0", lon="139.0")
+
+    result = api.start_movement_simulation(UDID, "10", step_seconds="2.5")
+
+    assert result["ok"] is True
+    assert movement_simulation.kwargs == {"step_seconds": 2.5}
+
+    result = api.start_movement_simulation(UDID, "10", step_seconds="11")
+
+    assert result["ok"] is False
+    assert "Step interval" in result["error"]
+    assert movement_simulation.kwargs == {"step_seconds": 2.5}  # unchanged
+
+
+def test_set_movement_simulation_step_seconds_validates_and_delegates(tmp_path):
+    movement_simulation = StepMovementSimulation()
+    api = make_api(tmp_path, movement_simulation=movement_simulation)
+
+    result = api.set_movement_simulation_step_seconds("2.5")
+
+    assert result["ok"] is True
+    assert movement_simulation.calls[-1] == ("set_step_seconds", 2.5)
+    assert result["data"]["step_seconds"] == 2.5
+
+    for bad in ("0", "11", "abc"):
+        result = api.set_movement_simulation_step_seconds(bad)
+
+        assert result["ok"] is False, bad
+        assert "Step interval" in result["error"], bad
+
+
+def test_device_statuses_reports_applied_positions_and_active_device(tmp_path):
+    movement_simulation = FakeMovementSimulation()
+    api = make_api(tmp_path, movement_simulation=movement_simulation)
+    location_a = api.add_location("A", "35.0", "139.0")["data"]["id"]
+    location_b = api.add_location("B", "34.0", "138.0")["data"]["id"]
+    api.set_location("udid-a", location_a)
+    api.set_location("udid-b", location_b)
+
+    result = api.device_statuses()
+
+    assert result == {"ok": True, "data": {
+        "udid-a": {"latitude": 35.0, "longitude": 139.0, "simulating": False},
+        "udid-b": {"latitude": 34.0, "longitude": 138.0, "simulating": False},
+    }}
+
+    movement_simulation.status_result = {
+        **movement_simulation.status_result, "running": True, "udid": "udid-a",
+    }
+    result = api.device_statuses()
+
+    assert result["data"]["udid-a"]["simulating"] is True
+    assert result["data"]["udid-b"]["simulating"] is False
+
+
+def test_device_statuses_includes_an_active_device_not_yet_applied(tmp_path):
+    movement_simulation = FakeMovementSimulation()
+    movement_simulation.status_result = {
+        **movement_simulation.status_result,
+        "running": True,
+        "udid": "udid-x",
+        "current": {"lat": 35.5, "lon": 139.5},
+    }
+    api = make_api(tmp_path, movement_simulation=movement_simulation)
+
+    result = api.device_statuses()
+
+    assert result == {"ok": True, "data": {
+        "udid-x": {"latitude": 35.5, "longitude": 139.5, "simulating": True},
+    }}
+
+
+def test_set_location_all_applies_to_the_given_devices(tmp_path):
+    movement_simulation = FakeMovementSimulation()
+    runner = FakeRunner()
+    api = make_api(tmp_path, runner=runner, movement_simulation=movement_simulation)
+    location_id = api.add_location("Tokyo", "35.0", "139.0")["data"]["id"]
+
+    result = api.set_location_all(location_id, ["udid-a", "udid-b", "udid-a"])
+
+    assert result == {"ok": True, "data": {
+        "name": "Tokyo", "applied": ["udid-a", "udid-b"], "errors": {},
+    }}
+    devices = [
+        argv[argv.index("--device") + 1]
+        for argv in runner.calls if "coordinate" in argv
+    ]
+    assert devices == ["udid-a", "udid-b"]  # deduplicated, order kept
+    assert movement_simulation.calls.count(("stop",)) == 1
+    assert api.device_position("udid-a")["data"] == {
+        "latitude": 35.0, "longitude": 139.0,
+    }
+    assert api.device_position("udid-b")["data"] == {
+        "latitude": 35.0, "longitude": 139.0,
+    }
+    assert [entry["name"] for entry in api.list_history()["data"]] == ["Tokyo"]
+
+
+def test_set_location_all_reports_partial_failures(tmp_path):
+    runner = SelectiveFailRunner(fail_udids={"udid-bad"})
+    api = make_api(tmp_path, runner=runner)
+    location_id = api.add_location("Tokyo", "35.0", "139.0")["data"]["id"]
+
+    result = api.set_location_all(location_id, ["udid-ok", "udid-bad"])
+
+    assert result["ok"] is True
+    assert result["data"]["applied"] == ["udid-ok"]
+    assert "no such device" in result["data"]["errors"]["udid-bad"]
+    assert api.device_position("udid-ok")["data"] is not None
+    assert api.device_position("udid-bad")["data"] is None
+
+
+def test_set_location_all_fails_when_every_device_fails(tmp_path):
+    runner = FakeRunner(returncode=1, stderr="ERROR: nope")
+    api = make_api(tmp_path, runner=runner)
+    location_id = api.add_location("Tokyo", "35.0", "139.0")["data"]["id"]
+
+    result = api.set_location_all(location_id, ["udid-a", "udid-b"])
+
+    assert result["ok"] is False
+    assert "Could not set the location on any device" in result["error"]
+    assert api.device_position("udid-a")["data"] is None
+
+
+def test_set_location_all_fails_without_target_devices(tmp_path):
+    runner = FakeRunner(payload=_device_payload())
+    api = make_api(tmp_path, runner=runner)
+    location_id = api.add_location("Tokyo", "35.0", "139.0")["data"]["id"]
+
+    result = api.set_location_all(location_id)
+
+    assert result == {"ok": False, "error": "No connected devices found."}
+
+
+def test_set_location_all_discovers_connected_booted_devices(tmp_path):
+    payload = _device_payload(
+        ("udid-connected", "booted", "connected"),
+        ("udid-offline", "booted", "disconnected"),
+        ("udid-shut", "shutdown", "connected"),
+    )
+    runner = FakeRunner(payload=payload)
+    api = make_api(tmp_path, runner=runner)
+    location_id = api.add_location("Tokyo", "35.0", "139.0")["data"]["id"]
+
+    result = api.set_location_all(location_id)
+
+    assert result["data"]["applied"] == ["udid-connected"]
+
+
+def test_set_location_all_falls_back_to_booted_devices(tmp_path):
+    payload = _device_payload(("udid-booted", "booted", "disconnected"))
+    runner = FakeRunner(payload=payload)
+    api = make_api(tmp_path, runner=runner)
+    location_id = api.add_location("Tokyo", "35.0", "139.0")["data"]["id"]
+
+    result = api.set_location_all(location_id)
+
+    assert result["data"]["applied"] == ["udid-booted"]
+
+
+def test_set_coordinates_all_applies_to_the_given_devices(tmp_path):
+    runner = FakeRunner()
+    api = make_api(tmp_path, runner=runner)
+
+    result = api.set_coordinates_all(
+        "35.68", "139.76", ["udid-a", "udid-b"], label="Picked",
+    )
+
+    assert result == {"ok": True, "data": {
+        "applied": ["udid-a", "udid-b"], "errors": {},
+    }}
+    argv = runner.calls[-1]
+    assert "--latitude=35.680000" in argv
+    assert "--longitude=139.760000" in argv
+    assert api.device_position("udid-a")["data"] == {
+        "latitude": 35.68, "longitude": 139.76,
+    }
+    assert [entry["name"] for entry in api.list_history()["data"]] == ["Picked"]
+
+
+def test_set_coordinates_all_reports_partial_failures(tmp_path):
+    runner = SelectiveFailRunner(fail_udids={"udid-bad"})
+    api = make_api(tmp_path, runner=runner)
+
+    result = api.set_coordinates_all("35.0", "139.0", ["udid-ok", "udid-bad"])
+
+    assert result["ok"] is True
+    assert result["data"]["applied"] == ["udid-ok"]
+    assert "no such device" in result["data"]["errors"]["udid-bad"]
+
+
+def test_set_coordinates_all_fails_when_every_device_fails(tmp_path):
+    runner = FakeRunner(returncode=1, stderr="ERROR: nope")
+    api = make_api(tmp_path, runner=runner)
+
+    result = api.set_coordinates_all("35.0", "139.0", ["udid-a"])
+
+    assert result["ok"] is False
+    assert "Could not set the location on any device" in result["error"]
+
+
+def test_set_coordinates_all_fails_without_target_devices(tmp_path):
+    runner = FakeRunner(payload=_device_payload())
+    api = make_api(tmp_path, runner=runner)
+
+    result = api.set_coordinates_all("35.0", "139.0")
+
+    assert result == {"ok": False, "error": "No connected devices found."}
+
+
+def test_set_coordinates_all_rejects_bad_coordinates(tmp_path):
+    runner = FakeRunner()
+    api = make_api(tmp_path, runner=runner)
+
+    assert api.set_coordinates_all("91", "0", ["udid-a"])["ok"] is False
+    assert api.set_coordinates_all("abc", "0", ["udid-a"])["ok"] is False
+
+    assert runner.calls == []
