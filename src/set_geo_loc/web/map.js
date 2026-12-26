@@ -730,6 +730,25 @@ function onLocateClick() {
   resetMapView();
 }
 
+// A clicked or dragged point can fall outside the valid range when the
+// map is zoomed out to the world view or panned past the antimeridian:
+// Leaflet then reports lng > 180 or lng < -180, which the backend store
+// rejects. Leaflet's own wrap() handles its LatLng objects; the math
+// below also normalizes plain {lat, lng} objects (and clamps latitude),
+// so every caller gets a point the backend accepts.
+
+function normalizeLatLng(latlng) {
+  if (latlng && typeof latlng.wrap === 'function') {
+    latlng = latlng.wrap();
+  }
+  const lat = Math.max(-90, Math.min(90, Number(latlng.lat)));
+  let lng = Number(latlng.lng);
+  if (lng > 180 || lng < -180) {
+    lng = ((((lng + 180) % 360) + 360) % 360) - 180;
+  }
+  return { lat: lat, lng: lng };
+}
+
 // A map click pins that point the way a pasted coordinate search does:
 // the add row appears with the coordinate ready to be named. The pin
 // itself marks the point, so no transient popup is needed. In route draw
@@ -743,15 +762,18 @@ function onMapClick(event) {
       origTarget.closest('.leaflet-control, .leaflet-popup')) {
     return;
   }
+  // Normalize once so both the waypoint path and the pin path below
+  // only ever see a valid lat/lng.
+  const point = normalizeLatLng(event.latlng);
   if (state.routeDrawMode) {
     addWaypointPoint(
-      {latitude: event.latlng.lat, longitude: event.latlng.lng},
+      {latitude: point.lat, longitude: point.lng},
       'waypoint ' + (state.runWaypoints.length + 1)
     );
     return;
   }
-  const lat = Number(event.latlng.lat.toFixed(5));
-  const lon = Number(event.latlng.lng.toFixed(5));
+  const lat = Number(point.lat.toFixed(5));
+  const lon = Number(point.lng.toFixed(5));
   // Clear stale search results, matching the pasted-coordinate path.
   clearSearchResults();
   // Mirror the paste path: the point lands in the search field so it can
@@ -1050,7 +1072,7 @@ function renderWaypointMarkers() {
     }
     if (marker && typeof marker.on === 'function') {
       marker.on('dragend', function () {
-        const position = marker.getLatLng();
+        const position = normalizeLatLng(marker.getLatLng());
         moveRunWaypoint(index, position.lat, position.lng);
       });
       marker.on('click', function (event) {

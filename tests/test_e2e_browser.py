@@ -1556,3 +1556,68 @@ def test_reverse_geocoded_place_names_on_pins_and_waypoints(app):
     ) == "Destination: " + name
 
     assert_no_browser_errors(browser)
+
+
+def test_world_view_click_past_the_antimeridian_normalizes(app):
+    """A world-view click past +/-180 reports an out-of-range Leaflet
+    longitude; the frontend must wrap it so the backend-validated
+    reverse_geocode and add_location both accept the point."""
+    browser = app.browser
+    open_app(browser, app.url)
+    rect = map_rect(browser)
+
+    # Pan the world view so its center sits past the antimeridian.
+    # Leaflet does not wrap a programmatic center, so the raw longitude
+    # stays out of range and a click there reproduces the bug.
+    browser.eval("map.setView([10, 216.5625], 2, {animate: false}); true")
+    browser.wait("map.getCenter().lng > 180")
+    raw_lng = browser.eval("map.getCenter().lng")
+    assert raw_lng > 180, raw_lng
+
+    click_map_fraction(browser, rect, 0.5, 0.5)
+    browser.wait("state.searchPin !== null")
+    pin = browser.eval(
+        "({latitude: state.searchPin.latitude,"
+        " longitude: state.searchPin.longitude})"
+    )
+    # The pin carries the wrapped longitude, not the raw >180 value.
+    assert -180 <= pin["longitude"] <= 180, pin
+    assert abs(pin["longitude"] - -143.4375) < 0.5, pin
+
+    # reverse_geocode accepts the normalized point and resolves a name.
+    browser.wait(
+        "state.searchPin.name !== null && state.searchPin.name !== undefined",
+        8000,
+    )
+    name = browser.eval("state.searchPin.name")
+    assert name and name != "Pinned point", name
+
+    # add_location accepts the same point: the saved row keeps the
+    # normalized longitude and lands in the table.
+    browser.eval(
+        "document.getElementById('name').value = 'Antimeridian spot'; true"
+    )
+    browser.click("#add-button")
+    browser.wait(
+        "state.mapLocations.some(l => l.name === 'Antimeridian spot')",
+        8000,
+    )
+    saved = browser.eval(
+        "(() => { const l = state.mapLocations.find("
+        "l => l.name === 'Antimeridian spot');"
+        " return {latitude: l.latitude, longitude: l.longitude}; })()"
+    )
+    assert -180 <= saved["longitude"] <= 180, saved
+    assert abs(saved["longitude"] - -143.4375) < 0.5, saved
+
+    # The store holds the normalized point too, proving the frontend
+    # sent a value the backend accepted rather than the raw >180 one.
+    stored = [
+        record
+        for record in app.api.list_locations()["data"]
+        if record["name"] == "Antimeridian spot"
+    ]
+    assert len(stored) == 1, stored
+    assert -180 <= stored[0]["longitude"] <= 180, stored[0]
+
+    assert_no_browser_errors(browser)

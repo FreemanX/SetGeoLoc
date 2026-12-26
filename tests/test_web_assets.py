@@ -5350,6 +5350,87 @@ def test_toggle_route_draw_mode_and_map_click_appends_waypoints():
     assert result["waypoints"] == [{"latitude": 10.5, "longitude": 20.5}]
 
 
+# A world-view click or a waypoint drag can report a longitude outside
+# [-180, 180] (Leaflet does not wrap its click/drag points); the backend
+# rejects those, so the frontend normalizes before it sends them.
+
+def test_normalize_latlng_wraps_longitudes_and_clamps_latitude():
+    statements = (
+        js_page()
+        + "function wrapStub(lat, lng) {\n"
+        + "  return {lat: lat, lng: lng,\n"
+        + "    wrap: function () { return {lat: lat, lng: -143.4375}; }};\n"
+        + "}\n"
+        + "console.log(JSON.stringify({\n"
+        + "  east: normalizeLatLng({lat: 10, lng: 216.5625}),\n"
+        + "  wraps: normalizeLatLng(wrapStub(10, 216.5625)),\n"
+        + "  west: normalizeLatLng({lat: -5, lng: -210.25}),\n"
+        + "  minus180: normalizeLatLng({lat: 1, lng: -180}),\n"
+        + "  plus180: normalizeLatLng({lat: 1, lng: 180}),\n"
+        + "  normal: normalizeLatLng({lat: 35.68, lng: 139.76}),\n"
+        + "  north: normalizeLatLng({lat: 91, lng: 10}),\n"
+        + "  south: normalizeLatLng({lat: -90.5, lng: 10})}));"
+    )
+    result = run_app_js(statements)
+    assert result["east"] == {"lat": 10, "lng": -143.4375}
+    assert result["wraps"] == {"lat": 10, "lng": -143.4375}
+    assert result["west"] == {"lat": -5, "lng": 149.75}
+    # The exact boundaries and in-range values pass through untouched.
+    assert result["minus180"] == {"lat": 1, "lng": -180}
+    assert result["plus180"] == {"lat": 1, "lng": 180}
+    assert result["normal"] == {"lat": 35.68, "lng": 139.76}
+    assert result["north"] == {"lat": 90, "lng": 10}
+    assert result["south"] == {"lat": -90, "lng": 10}
+
+
+def test_map_click_wraps_longitude_past_the_antimeridian():
+    statements = (
+        js_page()
+        + MAP_FIXTURES
+        + "onMapClick({latlng: {lat: 10, lng: 216.5625}});\n"
+        + "const pinned = state.searchPin;\n"
+        + "const input = byId('search-input').value;\n"
+        + "state.routeDrawMode = true;\n"
+        + "onMapClick({latlng: {lat: 5, lng: -210.25}});\n"
+        + "console.log(JSON.stringify({pinned: pinned, input: input,\n"
+        + "  waypoints: state.runWaypoints}));"
+    )
+    result = run_app_js(statements)
+    assert result["pinned"] == {
+        "name": None, "latitude": 10, "longitude": -143.4375}
+    assert result["input"] == "10, -143.4375"
+    # Draw mode appends the same normalized point as a waypoint.
+    assert result["waypoints"] == [{"latitude": 5, "longitude": 149.75}]
+
+
+def test_waypoint_dragend_wraps_longitude_before_moving():
+    statements = (
+        js_page()
+        + MAP_FIXTURES
+        + "const calls = [];\n"
+        + "moveRunWaypoint = function (index, latitude, longitude) {\n"
+        + "  calls.push([index, latitude, longitude]);\n"
+        + "};\n"
+        + "const made = [];\n"
+        + "L.marker = function (latlng, opts) {\n"
+        + "  const marker = {latlng: latlng, opts: opts, handlers: {},\n"
+        + "    on: function (name, fn) { marker.handlers[name] = fn; },\n"
+        + "    bindPopup: function () { return marker; },\n"
+        + "    getLatLng: function () { return {lat: 10, lng: 216.5625}; },\n"
+        + "    addTo: function () { return marker; }};\n"
+        + "  made.push(marker);\n"
+        + "  return marker;\n"
+        + "};\n"
+        + "L.divIcon = function (opts) { return opts; };\n"
+        + "state.runWaypoints = [{latitude: 1, longitude: 2}];\n"
+        + "renderWaypointMarkers();\n"
+        + "made[0].handlers.dragend();\n"
+        + "console.log(JSON.stringify({calls: calls}));"
+    )
+    result = run_app_js(statements)
+    assert result["calls"] == [[0, 10, -143.4375]]
+
+
 def test_map_route_control_keeps_the_route_actions_on_the_map():
     js = read_app_js()
     assert "position: 'bottomleft'" in js
