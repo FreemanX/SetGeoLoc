@@ -261,6 +261,10 @@ const LocateControl = L.Control.extend({
 // offers exactly the actions that apply.
 
 let routeControlContainer = null;
+// The index of the waypoint list item currently being dragged; null when
+// no drag is in flight. Shared by the dragstart and drop handlers so a
+// drop reads the source even if dataTransfer is unavailable.
+let draggedWaypointIndex = null;
 
 function mapRouteDrawLabel() {
   if (state.routeDrawMode) {
@@ -273,15 +277,142 @@ function mapRouteDrawLabel() {
     : 'Draw route';
 }
 
+// One draggable row of the floating waypoint list: a grip, the 1-based
+// number, the coordinates (click to pan there) and a remove button. The
+// drag events reorder the route through reorderRunWaypoint.
+
+function buildWaypointListItem(point, index) {
+  const item = document.createElement('div');
+  item.className = 'map-waypoint-item';
+  item.setAttribute('role', 'listitem');
+  item.setAttribute('draggable', 'true');
+  item.draggable = true;
+  item.dataset.index = String(index);
+
+  const grip = document.createElement('span');
+  grip.className = 'waypoint-grip';
+  grip.setAttribute('aria-hidden', 'true');
+  grip.textContent = '\u22ee\u22ee';
+  item.appendChild(grip);
+
+  const num = document.createElement('span');
+  num.className = 'waypoint-num';
+  num.textContent = String(index + 1);
+  item.appendChild(num);
+
+  const coords = document.createElement('span');
+  coords.className = 'waypoint-coords';
+  coords.textContent = fmtCoord(point.latitude) + ', ' +
+    fmtCoord(point.longitude);
+  coords.addEventListener('click', function () {
+    if (map && typeof map.panTo === 'function') {
+      map.panTo([point.latitude, point.longitude]);
+    }
+  });
+  item.appendChild(coords);
+
+  const remove = document.createElement('button');
+  remove.type = 'button';
+  remove.className = 'waypoint-remove';
+  remove.setAttribute('aria-label', 'Remove waypoint ' + (index + 1));
+  remove.title = 'Remove waypoint';
+  remove.textContent = '\u00d7';
+  remove.addEventListener('click', function () {
+    removeRunWaypoint(index);
+  });
+  item.appendChild(remove);
+
+  item.addEventListener('dragstart', function (event) {
+    draggedWaypointIndex = index;
+    item.classList.add('dragging');
+    if (event && event.dataTransfer) {
+      event.dataTransfer.effectAllowed = 'move';
+      event.dataTransfer.setData('text/plain', String(index));
+    }
+  });
+  item.addEventListener('dragover', function (event) {
+    if (event && typeof event.preventDefault === 'function') {
+      event.preventDefault();
+    }
+    item.classList.add('drag-over');
+    if (event && event.dataTransfer) {
+      event.dataTransfer.dropEffect = 'move';
+    }
+  });
+  item.addEventListener('dragleave', function () {
+    item.classList.remove('drag-over');
+  });
+  item.addEventListener('drop', function (event) {
+    if (event && typeof event.preventDefault === 'function') {
+      event.preventDefault();
+    }
+    item.classList.remove('drag-over');
+    let fromIndex = draggedWaypointIndex;
+    if (fromIndex === null && event && event.dataTransfer &&
+        typeof event.dataTransfer.getData === 'function') {
+      const raw = event.dataTransfer.getData('text/plain');
+      fromIndex = raw === '' || raw == null ? null : Number(raw);
+    }
+    draggedWaypointIndex = null;
+    if (fromIndex !== null && isFinite(fromIndex) && fromIndex !== index) {
+      reorderRunWaypoint(fromIndex, index);
+    }
+  });
+  item.addEventListener('dragend', function () {
+    item.classList.remove('dragging');
+    draggedWaypointIndex = null;
+  });
+
+  return item;
+}
+
+// The floating list of waypoints shown above the action bar. Only built
+// when the route has waypoints, so the map stays clean otherwise. The
+// mousedown guard keeps a drag on an item from starting a map drag.
+
+function buildWaypointList() {
+  const list = document.createElement('div');
+  list.className = 'map-waypoint-list';
+  list.setAttribute('role', 'list');
+  list.addEventListener('mousedown', function (event) {
+    if (event && typeof event.stopPropagation === 'function') {
+      event.stopPropagation();
+    }
+  });
+  state.runWaypoints.forEach(function (point, index) {
+    list.appendChild(buildWaypointListItem(point, index));
+  });
+  return list;
+}
+
 function buildMapRouteControl(container) {
   container.textContent = '';
+
+  if (state.runWaypoints.length > 0) {
+    container.appendChild(buildWaypointList());
+  }
+
+  const actions = document.createElement('div');
+  actions.className = 'map-route-actions';
+
   const drawButton = document.createElement('button');
   drawButton.type = 'button';
   drawButton.className = 'map-route-draw' +
     (state.routeDrawMode ? ' active' : '');
   drawButton.textContent = mapRouteDrawLabel();
   drawButton.addEventListener('click', toggleRouteDrawMode);
-  container.appendChild(drawButton);
+  actions.appendChild(drawButton);
+
+  if (state.searchPin) {
+    const pinButton = document.createElement('button');
+    pinButton.type = 'button';
+    pinButton.className = 'map-route-add-pin';
+    pinButton.textContent = '+ Pin';
+    pinButton.addEventListener('click', function () {
+      addWaypointPoint(pinnedPoint(), state.searchPin.name || 'pinned point');
+    });
+    actions.appendChild(pinButton);
+  }
 
   if (state.runWaypoints.length >= 2) {
     const reverseButton = document.createElement('button');
@@ -289,7 +420,7 @@ function buildMapRouteControl(container) {
     reverseButton.className = 'map-route-reverse';
     reverseButton.textContent = 'Reverse';
     reverseButton.addEventListener('click', onReverseRouteClick);
-    container.appendChild(reverseButton);
+    actions.appendChild(reverseButton);
   }
 
   if (state.runWaypoints.length > 0) {
@@ -298,8 +429,10 @@ function buildMapRouteControl(container) {
     clearButton.className = 'map-route-clear';
     clearButton.textContent = 'Clear';
     clearButton.addEventListener('click', clearRunRoute);
-    container.appendChild(clearButton);
+    actions.appendChild(clearButton);
   }
+
+  container.appendChild(actions);
 }
 
 function updateMapRouteControl() {
@@ -313,11 +446,15 @@ const RouteControl = L.Control.extend({
     const container = L.DomUtil.create('div',
       'leaflet-bar map-route-control');
     routeControlContainer = container;
-    // Without this a click on a control button would also reach the map
-    // and drop a pin underneath the control.
-    if (L.DomEvent &&
-        typeof L.DomEvent.disableClickPropagation === 'function') {
-      L.DomEvent.disableClickPropagation(container);
+    // Without these a click, scroll or drag on a control button or list
+    // item would also reach the map underneath.
+    if (L.DomEvent) {
+      if (typeof L.DomEvent.disableClickPropagation === 'function') {
+        L.DomEvent.disableClickPropagation(container);
+      }
+      if (typeof L.DomEvent.disableScrollPropagation === 'function') {
+        L.DomEvent.disableScrollPropagation(container);
+      }
     }
     buildMapRouteControl(container);
     return container;

@@ -617,16 +617,87 @@ button.remove.armed {
   color: var(--accent);
 }
 
-/* On-map route controls: a compact bar of route actions that stays in
-   step with the planned route. */
+/* On-map route controls: a compact floating panel of route actions that
+   stays in step with the planned route. With waypoints it grows a
+   scrollable list above the action row. */
 .map-route-control {
   display: flex;
-  align-items: center;
+  flex-direction: column;
+  align-items: stretch;
   gap: 4px;
+  max-width: 240px;
   padding: 3px;
   border: 1px solid var(--panel-border);
   border-radius: 6px;
   background: var(--panel);
+}
+
+.map-route-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.map-waypoint-list {
+  max-height: 160px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.map-waypoint-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 5px;
+  border-radius: 4px;
+  background: var(--input-bg);
+  font-size: 11px;
+  cursor: grab;
+}
+
+.map-waypoint-item.dragging {
+  opacity: 0.45;
+}
+
+.map-waypoint-item.drag-over {
+  outline: 1px solid var(--accent);
+}
+
+.waypoint-grip {
+  color: var(--text-secondary);
+  cursor: grab;
+}
+
+.waypoint-num {
+  min-width: 14px;
+  text-align: center;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.waypoint-coords {
+  flex: 1;
+  font-family: monospace;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.map-route-control .waypoint-remove {
+  padding: 0 4px;
+  border: none;
+  border-radius: 3px;
+  background: none;
+  color: var(--text-secondary);
+  font-size: 13px;
+  line-height: 1;
+}
+
+.map-route-control .waypoint-remove:hover:not(:disabled) {
+  border-color: transparent;
+  color: var(--accent);
 }
 
 .map-route-control button {

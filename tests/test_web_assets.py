@@ -5343,3 +5343,205 @@ def test_map_route_control_keeps_the_route_actions_on_the_map():
     toggle = js[js.index("function toggleRouteDrawMode"):]
     toggle = toggle[:toggle.index("function pushRunWaypoints")]
     assert "updateMapRouteControl()" in toggle
+
+
+# --- Chunk 8: floating on-map draggable waypoint list -------------------
+
+# A document.createElement that records attributes, classes and event
+# handlers on each created node, so the floating waypoint list can be
+# inspected and its buttons and drag events driven in a test.
+WAYPOINT_DOM = (
+    "document.createElement = function (tag) {\n"
+    "  const n = el();\n"
+    "  n.tag = tag;\n"
+    "  n.handlers = {};\n"
+    "  n.attributes = {};\n"
+    "  const classes = new Set();\n"
+    "  n.classList = {add: function (c) { classes.add(c); },\n"
+    "    remove: function (c) { classes.delete(c); },\n"
+    "    toggle: function (c, on) {\n"
+    "      if (on) { classes.add(c); } else { classes.delete(c); } },\n"
+    "    contains: function (c) { return classes.has(c); }};\n"
+    "  n.appendChild = function (c) { n.childNodes.push(c); };\n"
+    "  n.addEventListener = function (name, fn) { n.handlers[name] = fn; };\n"
+    "  n.setAttribute = function (name, value) {\n"
+    "    n.attributes[name] = String(value); };\n"
+    "  return n;\n"
+    "};\n"
+)
+
+
+def test_map_route_control_renders_a_floating_waypoint_list():
+    statements = (
+        js_page()
+        + WAYPOINT_DOM
+        + "const emptyContainer = document.createElement('div');\n"
+        + "state.runWaypoints = [];\n"
+        + "buildMapRouteControl(emptyContainer);\n"
+        + "const emptyChildren = emptyContainer.childNodes.map(function (c) {\n"
+        + "  return c.className; });\n"
+        + "state.runWaypoints = [{latitude: 1, longitude: 2},\n"
+        + "  {latitude: 3, longitude: 4}];\n"
+        + "const container = document.createElement('div');\n"
+        + "buildMapRouteControl(container);\n"
+        + "const list = container.childNodes[0];\n"
+        + "const actions = container.childNodes[1];\n"
+        + "console.log(JSON.stringify({\n"
+        + "  emptyChildren: emptyChildren,\n"
+        + "  topClasses: container.childNodes.map(function (c) {\n"
+        + "    return c.className; }),\n"
+        + "  listClass: list.className, listRole: list.attributes.role,\n"
+        + "  listMouseDown: typeof list.handlers.mousedown,\n"
+        + "  items: list.childNodes.map(function (it) {\n"
+        + "    return {cls: it.className, draggable: it.draggable,\n"
+        + "      role: it.attributes.role, index: it.dataset.index,\n"
+        + "      parts: it.childNodes.map(function (p) {\n"
+        + "        return {cls: p.className, text: p.textContent}; }),\n"
+        + "      removeCls: it.childNodes[3].className,\n"
+        + "      removeLabel: it.childNodes[3].attributes['aria-label'],\n"
+        + "      removeTitle: it.childNodes[3].title};\n"
+        + "  }),\n"
+        + "  actionsClass: actions.className,\n"
+        + "  actionClasses: actions.childNodes.map(function (b) {\n"
+        + "    return b.className; })}));"
+    )
+    result = run_app_js(statements)
+    # No waypoints: the list is absent and only the action row renders.
+    assert result["emptyChildren"] == ["map-route-actions"]
+    assert result["topClasses"] == ["map-waypoint-list", "map-route-actions"]
+    assert result["listClass"] == "map-waypoint-list"
+    assert result["listRole"] == "list"
+    assert result["listMouseDown"] == "function"
+    assert [it["cls"] for it in result["items"]] == [
+        "map-waypoint-item", "map-waypoint-item"]
+    assert [it["draggable"] for it in result["items"]] == [True, True]
+    assert [it["role"] for it in result["items"]] == ["listitem", "listitem"]
+    assert [it["index"] for it in result["items"]] == ["0", "1"]
+    first = result["items"][0]
+    assert [p["cls"] for p in first["parts"]] == [
+        "waypoint-grip", "waypoint-num", "waypoint-coords",
+        "waypoint-remove"]
+    assert first["parts"][1]["text"] == "1"
+    assert first["parts"][2]["text"] == "1.0000, 2.0000"
+    assert result["items"][1]["parts"][1]["text"] == "2"
+    assert result["items"][1]["parts"][2]["text"] == "3.0000, 4.0000"
+    assert first["removeCls"] == "waypoint-remove"
+    assert first["parts"][3]["text"] == "\u00d7"
+    assert first["removeLabel"] == "Remove waypoint 1"
+    assert first["removeTitle"] == "Remove waypoint"
+    # Draw always shows; reverse and clear follow the route length.
+    assert result["actionsClass"] == "map-route-actions"
+    assert result["actionClasses"] == [
+        "map-route-draw", "map-route-reverse", "map-route-clear"]
+
+
+def test_floating_waypoint_list_removes_clears_and_adds_pins():
+    statements = (
+        js_page()
+        + MAP_FIXTURES
+        + WAYPOINT_DOM
+        + "state.searchPin = {name: 'Tokyo', latitude: 35.5,\n"
+        + "  longitude: 139.5};\n"
+        + "state.runWaypoints = [{latitude: 1, longitude: 2},\n"
+        + "  {latitude: 3, longitude: 4}, {latitude: 5, longitude: 6}];\n"
+        + "const container = document.createElement('div');\n"
+        + "buildMapRouteControl(container);\n"
+        + "const list = container.childNodes[0];\n"
+        + "const actions = container.childNodes[1];\n"
+        + "list.childNodes[1].childNodes[3].handlers.click();\n"
+        + "const afterRemove = state.runWaypoints.slice();\n"
+        + "const pinButton = actions.childNodes.filter(function (b) {\n"
+        + "  return b.className === 'map-route-add-pin'; })[0];\n"
+        + "pinButton.handlers.click();\n"
+        + "const afterPin = state.runWaypoints.slice();\n"
+        + "const clearButton = actions.childNodes.filter(function (b) {\n"
+        + "  return b.className === 'map-route-clear'; })[0];\n"
+        + "clearButton.handlers.click();\n"
+        + "console.log(JSON.stringify({afterRemove: afterRemove,\n"
+        + "  afterPin: afterPin, afterClear: state.runWaypoints,\n"
+        + "  pinLabel: pinButton.textContent}));"
+    )
+    result = run_app_js(statements)
+    assert result["afterRemove"] == [
+        {"latitude": 1, "longitude": 2},
+        {"latitude": 5, "longitude": 6},
+    ]
+    # + Pin appends the pinned point to the end of the route.
+    assert result["afterPin"] == [
+        {"latitude": 1, "longitude": 2},
+        {"latitude": 5, "longitude": 6},
+        {"latitude": 35.5, "longitude": 139.5},
+    ]
+    assert result["pinLabel"] == "+ Pin"
+    assert result["afterClear"] == []
+
+
+def test_dragging_a_waypoint_item_reorders_the_route():
+    statements = (
+        js_page()
+        + MAP_FIXTURES
+        + WAYPOINT_DOM
+        + "state.runWaypoints = [{latitude: 1, longitude: 2},\n"
+        + "  {latitude: 3, longitude: 4}, {latitude: 5, longitude: 6}];\n"
+        + "const container = document.createElement('div');\n"
+        + "buildMapRouteControl(container);\n"
+        + "const list = container.childNodes[0];\n"
+        + "const source = list.childNodes[2];\n"
+        + "const target = list.childNodes[0];\n"
+        + "const set = [];\n"
+        + "const dataTransfer = {effectAllowed: '', dropEffect: '',\n"
+        + "  setData: function (t, v) { set.push([t, v]); },\n"
+        + "  getData: function () { return ''; }};\n"
+        + "source.handlers.dragstart({dataTransfer: dataTransfer});\n"
+        + "const dragging = source.classList.contains('dragging');\n"
+        + "target.handlers.dragover({preventDefault: function () {},\n"
+        + "  dataTransfer: dataTransfer});\n"
+        + "const over = target.classList.contains('drag-over');\n"
+        + "target.handlers.dragleave({});\n"
+        + "const afterLeave = target.classList.contains('drag-over');\n"
+        + "target.handlers.dragover({preventDefault: function () {},\n"
+        + "  dataTransfer: dataTransfer});\n"
+        + "target.handlers.drop({preventDefault: function () {},\n"
+        + "  dataTransfer: dataTransfer});\n"
+        + "source.handlers.dragend({});\n"
+        + "console.log(JSON.stringify({dragging: dragging, over: over,\n"
+        + "  afterLeave: afterLeave, order: state.runWaypoints, set: set,\n"
+        + "  effect: dataTransfer.effectAllowed,\n"
+        + "  dropEffect: dataTransfer.dropEffect,\n"
+        + "  draggingAfter: source.classList.contains('dragging')}));"
+    )
+    result = run_app_js(statements)
+    assert result["dragging"] is True
+    assert result["over"] is True
+    assert result["afterLeave"] is False
+    # Item 2 dropped on item 0: reorderRunWaypoint(2, 0).
+    assert result["order"] == [
+        {"latitude": 5, "longitude": 6},
+        {"latitude": 1, "longitude": 2},
+        {"latitude": 3, "longitude": 4},
+    ]
+    assert result["set"] == [["text/plain", "2"]]
+    assert result["effect"] == "move"
+    assert result["dropEffect"] == "move"
+    assert result["draggingAfter"] is False
+
+
+def test_map_route_control_has_waypoint_list_propagation_guards():
+    js = read_app_js()
+    assert "disableScrollPropagation(container)" in js
+    assert "let draggedWaypointIndex = null;" in js
+    assert "function buildWaypointList()" in js
+    assert "'map-waypoint-list'" in js
+    assert "'map-waypoint-item'" in js
+    assert "reorderRunWaypoint(fromIndex, index)" in js
+    # Pinning or clearing a pin refreshes the control so + Pin follows.
+    pin = js[js.index("function pinSearchResult"):]
+    pin = pin[:pin.index("function clearSearchPin")]
+    assert "updateMapRouteControl()" in pin
+    clear = js[js.index("function clearSearchPin"):]
+    clear = clear[:clear.index("function goTo")]
+    assert "updateMapRouteControl()" in clear
+    css = (WEB_DIR / "style.css").read_text(encoding="utf-8")
+    assert ".map-waypoint-list {" in css
+    assert ".map-waypoint-item.dragging {" in css
+    assert ".map-waypoint-item.drag-over {" in css
