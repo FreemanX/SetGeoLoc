@@ -628,3 +628,178 @@ def test_query_on_an_empty_store(tmp_path):
         "items": [], "total": 0, "page": 1,
         "page_size": DEFAULT_PAGE_SIZE, "total_pages": 1,
     }
+
+# --- routes --------------------------------------------------------------
+
+
+def test_add_route_and_list_roundtrip(tmp_path):
+    store = make_store(tmp_path / "locations.db")
+
+    route = store.add_route("  Morning loop  ", [[35.6762, 139.6503], [35.68, 139.66]])
+
+    assert route["name"] == "Morning loop"
+    assert route["waypoints"] == [[35.6762, 139.6503], [35.68, 139.66]]
+    assert isinstance(route["id"], str) and route["id"]
+    assert isinstance(route["created_at"], int)
+    assert store.list_routes() == [route]
+
+
+def test_add_route_normalizes_int_and_tuple_coordinates(tmp_path):
+    store = make_store(tmp_path / "locations.db")
+
+    route = store.add_route("Loop", ((35, 139), (36, 140)))
+
+    assert route["waypoints"] == [[35.0, 139.0], [36.0, 140.0]]
+    assert all(isinstance(v, float) for pair in route["waypoints"] for v in pair)
+
+
+def test_list_routes_is_newest_first(tmp_path):
+    store = make_store(tmp_path / "locations.db")
+    first = store.add_route("first", [[1.0, 1.0]])
+    second = store.add_route("second", [[2.0, 2.0]])
+    third = store.add_route("third", [[3.0, 3.0]])
+
+    assert [r["id"] for r in store.list_routes()] == [
+        third["id"], second["id"], first["id"],
+    ]
+
+
+def test_list_routes_orders_by_created_at_then_rowid(tmp_path):
+    path = tmp_path / "locations.db"
+    store = make_store(path)
+    older = store.add_route("older", [[1.0, 1.0]])
+    newer = store.add_route("newer", [[2.0, 2.0]])
+
+    edit_row(path, "UPDATE routes SET created_at = ? WHERE id = ?", (100, older["id"]))
+    edit_row(path, "UPDATE routes SET created_at = ? WHERE id = ?", (200, newer["id"]))
+
+    assert [r["name"] for r in store.list_routes()] == ["newer", "older"]
+
+
+def test_routes_persist_across_reload(tmp_path):
+    path = tmp_path / "locations.db"
+    route = make_store(path).add_route("Loop", [[35.6762, 139.6503]])
+
+    assert make_store(path).list_routes() == [route]
+
+
+def test_update_route_rename_keeps_waypoints_and_created_at(tmp_path):
+    store = make_store(tmp_path / "locations.db")
+    route = store.add_route("Loop", [[35.6762, 139.6503]])
+
+    updated = store.update_route(route["id"], "  Renamed  ")
+
+    assert updated["id"] == route["id"]
+    assert updated["name"] == "Renamed"
+    assert updated["waypoints"] == route["waypoints"]
+    assert updated["created_at"] == route["created_at"]
+    assert store.list_routes() == [updated]
+
+
+def test_update_route_replaces_waypoints(tmp_path):
+    store = make_store(tmp_path / "locations.db")
+    route = store.add_route("Loop", [[35.6762, 139.6503]])
+
+    updated = store.update_route(route["id"], "Loop", [[1.0, 2.0], [3.0, 4.0]])
+
+    assert updated["waypoints"] == [[1.0, 2.0], [3.0, 4.0]]
+    assert updated["created_at"] == route["created_at"]
+    assert store.list_routes()[0]["waypoints"] == [[1.0, 2.0], [3.0, 4.0]]
+
+
+def test_remove_route_deletes_only_the_target(tmp_path):
+    store = make_store(tmp_path / "locations.db")
+    keep = store.add_route("keep", [[1.0, 1.0]])
+    drop = store.add_route("drop", [[2.0, 2.0]])
+
+    store.remove_route(drop["id"])
+
+    assert [r["id"] for r in store.list_routes()] == [keep["id"]]
+
+
+def test_remove_route_persists(tmp_path):
+    path = tmp_path / "locations.db"
+    store = make_store(path)
+    route = store.add_route("Loop", [[1.0, 1.0]])
+    store.remove_route(route["id"])
+
+    assert make_store(path).list_routes() == []
+
+
+def test_routes_and_locations_coexist(tmp_path):
+    store = make_store(tmp_path / "locations.db")
+    store.add("Tokyo", 35.6762, 139.6503)
+    route = store.add_route("Loop", [[1.0, 1.0]])
+
+    store.remove_route(route["id"])
+
+    assert [r["name"] for r in store.list()] == ["Tokyo"]
+    assert store.list_routes() == []
+
+
+@pytest.mark.parametrize("name", ["", "   ", None, 42])
+def test_add_route_rejects_empty_name(tmp_path, name):
+    store = make_store(tmp_path / "locations.db")
+
+    with pytest.raises(StoreError, match="Route name"):
+        store.add_route(name, [[1.0, 1.0]])
+
+
+@pytest.mark.parametrize("waypoints", [
+    [],
+    (),
+    "35.0,139.0",
+    None,
+    [[1.0]],
+    [[1.0, 2.0, 3.0]],
+    [[1.0, "east"]],
+    [[True, 2.0]],
+    [[91.0, 0.0]],
+    [[0.0, 181.0]],
+    [[float("nan"), 0.0]],
+    [[0.0, float("inf")]],
+    [1.0, 2.0],
+])
+def test_add_route_rejects_malformed_waypoints(tmp_path, waypoints):
+    store = make_store(tmp_path / "locations.db")
+
+    with pytest.raises(StoreError):
+        store.add_route("Loop", waypoints)
+
+    assert store.list_routes() == []
+
+
+def test_update_route_rejects_bad_input_without_writing(tmp_path):
+    store = make_store(tmp_path / "locations.db")
+    route = store.add_route("Loop", [[1.0, 1.0]])
+
+    with pytest.raises(StoreError, match="Route name"):
+        store.update_route(route["id"], "   ")
+    with pytest.raises(StoreError):
+        store.update_route(route["id"], "Loop", [])
+    with pytest.raises(StoreError):
+        store.update_route(route["id"], "Loop", [[99.0, 0.0]])
+
+    assert store.list_routes()[0]["waypoints"] == [[1.0, 1.0]]
+
+
+@pytest.mark.parametrize("method", ["update_route", "remove_route"])
+def test_route_missing_id_raises(tmp_path, method):
+    store = make_store(tmp_path / "locations.db")
+
+    with pytest.raises(StoreError, match="not found"):
+        if method == "update_route":
+            store.update_route("no-such-id", "Loop")
+        else:
+            store.remove_route("no-such-id")
+
+
+@pytest.mark.parametrize("raw", ["{not json", "{}", "[]", "[1.0, 2.0]", "[[1.0]]"])
+def test_corrupt_waypoints_json_raises(tmp_path, raw):
+    path = tmp_path / "locations.db"
+    store = make_store(path)
+    store.add_route("Loop", [[1.0, 1.0]])
+    edit_row(path, "UPDATE routes SET waypoints_json = ?", (raw,))
+
+    with pytest.raises(StoreError, match="malformed"):
+        make_store(path).list_routes()

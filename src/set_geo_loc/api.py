@@ -398,6 +398,46 @@ class Api:
         except Exception as exc:
             return _fail(exc)
 
+    def list_routes(self):
+        """All saved routes, newest first."""
+        try:
+            return _ok(self._store.list_routes())
+        except Exception as exc:
+            return _fail(exc)
+
+    def add_route(self, name, waypoints):
+        """Save a named route of one or more [latitude, longitude] points."""
+        try:
+            route = _waypoint_coordinates(waypoints)
+            if not route:
+                raise StoreError("A route needs at least one waypoint.")
+            return _ok(
+                self._store.add_route(name, [[lat, lon] for lat, lon in route])
+            )
+        except Exception as exc:
+            return _fail(exc)
+
+    def update_route(self, route_id, name, waypoints=None):
+        """Rename a route and, when given, replace its waypoints."""
+        try:
+            normalized = None
+            if waypoints is not None:
+                route = _waypoint_coordinates(waypoints)
+                if not route:
+                    raise StoreError("A route needs at least one waypoint.")
+                normalized = [[lat, lon] for lat, lon in route]
+            return _ok(self._store.update_route(route_id, name, normalized))
+        except Exception as exc:
+            return _fail(exc)
+
+    def remove_route(self, route_id):
+        """Delete a saved route by id."""
+        try:
+            self._store.remove_route(route_id)
+            return _ok()
+        except Exception as exc:
+            return _fail(exc)
+
     def _on_log_window_closed(self):
         self._log_window = None
 

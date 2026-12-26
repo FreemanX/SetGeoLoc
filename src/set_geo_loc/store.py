@@ -13,6 +13,7 @@ import json
 import math
 import sqlite3
 import threading
+import time
 import uuid
 from pathlib import Path
 
@@ -92,6 +93,47 @@ def _validate(name, latitude, longitude):
     if not isinstance(name, str) or not name.strip():
         raise StoreError("Name must not be empty.")
     validate_coordinates(latitude, longitude)
+
+
+def _validate_route_name(name):
+    if not isinstance(name, str) or not name.strip():
+        raise StoreError("Route name must not be empty.")
+
+
+def _validate_waypoints(waypoints):
+    """Normalize route waypoints to [[lat, lon], ...], or raise StoreError."""
+    if isinstance(waypoints, (str, bytes)) or not isinstance(waypoints, (list, tuple)):
+        raise StoreError(
+            "Route waypoints must be a list of [latitude, longitude] pairs."
+        )
+    if not waypoints:
+        raise StoreError("A route needs at least one waypoint.")
+    normalized = []
+    for waypoint in waypoints:
+        if not isinstance(waypoint, (list, tuple)) or len(waypoint) != 2:
+            raise StoreError("A route waypoint must be a [latitude, longitude] pair.")
+        latitude, longitude = waypoint
+        validate_coordinates(latitude, longitude)
+        normalized.append([float(latitude), float(longitude)])
+    return normalized
+
+
+def _validate_route(name, waypoints):
+    """Validate a route name and waypoints; return the normalized points."""
+    _validate_route_name(name)
+    return _validate_waypoints(waypoints)
+
+
+def _route_waypoints(raw):
+    """Parse and validate a stored waypoints_json column value."""
+    try:
+        waypoints = json.loads(raw)
+    except (TypeError, ValueError) as exc:
+        raise StoreError("Saved route is malformed.") from exc
+    try:
+        return _validate_waypoints(waypoints)
+    except StoreError as exc:
+        raise StoreError(f"Saved route is malformed: {exc}") from exc
 
 
 def _as_int(value, fallback):
@@ -230,6 +272,80 @@ class LocationStore:
             "timezone": timezone,
         }
 
+    # --- routes -----------------------------------------------------------
+
+    def list_routes(self):
+        """Return all saved routes, newest first."""
+        with self._lock:
+            self._prepare()
+            return self._read(lambda conn: [
+                self._route(row) for row in conn.execute(
+                    "SELECT id, name, waypoints_json, created_at FROM routes"
+                    " ORDER BY created_at DESC, rowid DESC"
+                )
+            ])
+
+    def add_route(self, name, waypoints):
+        """Validate and save a new route; return the stored record."""
+        normalized = _validate_route(name, waypoints)
+        route = {
+            "id": uuid.uuid4().hex,
+            "name": name.strip(),
+            "waypoints": normalized,
+            "created_at": int(time.time()),
+        }
+        with self._lock:
+            self._prepare()
+            self._write(lambda conn: conn.execute(
+                "INSERT INTO routes (id, name, waypoints_json, created_at)"
+                " VALUES (?, ?, ?, ?)",
+                (route["id"], route["name"], json.dumps(route["waypoints"]),
+                 route["created_at"]),
+            ))
+        return route
+
+    def update_route(self, route_id, name, waypoints=None):
+        """Rename a route and, when given, replace its waypoints."""
+        _validate_route_name(name)
+        normalized = _validate_waypoints(waypoints) if waypoints is not None else None
+        with self._lock:
+            self._prepare()
+
+            def change(conn):
+                if normalized is None:
+                    cursor = conn.execute(
+                        "UPDATE routes SET name = ? WHERE id = ?",
+                        (name.strip(), route_id),
+                    )
+                else:
+                    cursor = conn.execute(
+                        "UPDATE routes SET name = ?, waypoints_json = ?"
+                        " WHERE id = ?",
+                        (name.strip(), json.dumps(normalized), route_id),
+                    )
+                if cursor.rowcount == 0:
+                    raise StoreError(f"Route {route_id!r} not found.")
+                row = conn.execute(
+                    "SELECT id, name, waypoints_json, created_at FROM routes"
+                    " WHERE id = ?",
+                    (route_id,),
+                ).fetchone()
+                return self._route(row)
+            return self._write(change)
+
+    def remove_route(self, route_id):
+        """Delete the route with the given id; raise StoreError if absent."""
+        with self._lock:
+            self._prepare()
+
+            def delete(conn):
+                cursor = conn.execute(
+                    "DELETE FROM routes WHERE id = ?", (route_id,)
+                )
+                if cursor.rowcount == 0:
+                    raise StoreError(f"Route {route_id!r} not found.")
+            self._write(delete)
+
     def import_records(self, incoming):
         """Validate a list of records and append the new ones in one write.
 
@@ -361,6 +477,15 @@ class LocationStore:
             "latitude": float(latitude),
             "longitude": float(longitude),
             "timezone": timezone,
+        }
+
+    def _route(self, row):
+        """Build a route record from a row, checking the stored waypoints."""
+        return {
+            "id": row["id"],
+            "name": row["name"],
+            "waypoints": _route_waypoints(row["waypoints_json"]),
+            "created_at": int(row["created_at"]),
         }
 
     def _prepare(self):

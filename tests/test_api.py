@@ -1720,3 +1720,117 @@ def test_export_locations_reports_a_cancelled_dialog(tmp_path, monkeypatch):
 
     assert result["ok"] is False
     assert "cancelled" in result["error"]
+
+
+# --- routes --------------------------------------------------------------
+
+
+def test_list_routes_is_empty_before_any_add(tmp_path):
+    api = make_api(tmp_path)
+
+    assert api.list_routes() == {"ok": True, "data": []}
+
+
+def test_add_route_and_list_routes(tmp_path):
+    api = make_api(tmp_path)
+
+    added = api.add_route("Morning loop", [[35.6762, 139.6503], [35.68, 139.66]])
+
+    assert added["ok"] is True
+    assert added["data"]["name"] == "Morning loop"
+    assert added["data"]["waypoints"] == [[35.6762, 139.6503], [35.68, 139.66]]
+    listing = api.list_routes()
+    assert listing["ok"] is True
+    assert listing["data"] == [added["data"]]
+
+
+def test_add_route_accepts_numeric_strings_from_the_js_bridge(tmp_path):
+    api = make_api(tmp_path)
+
+    result = api.add_route("Loop", [["35.6762", "139.6503"], [35.68, "139.66"]])
+
+    assert result["ok"] is True
+    assert result["data"]["waypoints"] == [[35.6762, 139.6503], [35.68, 139.66]]
+
+
+def test_add_route_rejects_empty_waypoints(tmp_path):
+    api = make_api(tmp_path)
+
+    for waypoints in ([], ()):
+        result = api.add_route("Loop", waypoints)
+        assert result["ok"] is False
+        assert "at least one waypoint" in result["error"]
+    assert api.list_routes()["data"] == []
+
+
+def test_add_route_rejects_bad_input(tmp_path):
+    api = make_api(tmp_path)
+
+    blank = api.add_route("   ", [[1.0, 2.0]])
+    malformed = api.add_route("Loop", [[1.0]])
+    out_of_range = api.add_route("Loop", [["91", "0"]])
+    not_a_number = api.add_route("Loop", [["abc", "0"]])
+    not_a_list = api.add_route("Loop", "35.0,139.0")
+
+    assert blank["ok"] is False
+    assert "Route name" in blank["error"]
+    assert malformed["ok"] is False
+    assert out_of_range["ok"] is False
+    assert "Latitude" in out_of_range["error"]
+    assert not_a_number["ok"] is False
+    assert "number" in not_a_number["error"]
+    assert not_a_list["ok"] is False
+    assert api.list_routes()["data"] == []
+
+
+def test_update_route_renames_and_replaces_waypoints(tmp_path):
+    api = make_api(tmp_path)
+    route_id = api.add_route("Loop", [[1.0, 2.0]])["data"]["id"]
+
+    renamed = api.update_route(route_id, "  Renamed  ")
+    replaced = api.update_route(route_id, "Renamed", [["3.0", "4.0"], [5.0, 6.0]])
+
+    assert renamed["ok"] is True
+    assert renamed["data"]["name"] == "Renamed"
+    assert renamed["data"]["waypoints"] == [[1.0, 2.0]]
+    assert replaced["ok"] is True
+    assert replaced["data"]["waypoints"] == [[3.0, 4.0], [5.0, 6.0]]
+    assert api.list_routes()["data"][0]["waypoints"] == [[3.0, 4.0], [5.0, 6.0]]
+
+
+def test_update_route_rejects_bad_input(tmp_path):
+    api = make_api(tmp_path)
+    route_id = api.add_route("Loop", [[1.0, 2.0]])["data"]["id"]
+
+    blank = api.update_route(route_id, "   ")
+    empty = api.update_route(route_id, "Loop", [])
+    bad_point = api.update_route(route_id, "Loop", [[1.0]])
+    missing = api.update_route("no-such-id", "Loop")
+
+    assert blank["ok"] is False
+    assert "Route name" in blank["error"]
+    assert empty["ok"] is False
+    assert "at least one waypoint" in empty["error"]
+    assert bad_point["ok"] is False
+    assert missing["ok"] is False
+    assert "not found" in missing["error"]
+    assert api.list_routes()["data"][0]["waypoints"] == [[1.0, 2.0]]
+
+
+def test_remove_route(tmp_path):
+    api = make_api(tmp_path)
+    route_id = api.add_route("Loop", [[1.0, 2.0]])["data"]["id"]
+
+    removed = api.remove_route(route_id)
+
+    assert removed == {"ok": True, "data": None}
+    assert api.list_routes()["data"] == []
+
+
+def test_remove_unknown_route_fails(tmp_path):
+    api = make_api(tmp_path)
+
+    result = api.remove_route("no-such-id")
+
+    assert result["ok"] is False
+    assert "not found" in result["error"]
