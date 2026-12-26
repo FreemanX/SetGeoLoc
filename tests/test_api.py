@@ -1834,3 +1834,159 @@ def test_remove_unknown_route_fails(tmp_path):
 
     assert result["ok"] is False
     assert "not found" in result["error"]
+
+
+# --- favorites, tags and recent history ----------------------------------
+
+
+def test_add_location_stores_favorite_and_tags(tmp_path):
+    api = make_api(tmp_path)
+
+    added = api.add_location("Tokyo", "35.6762", "139.6503",
+                             tags=" JP , asia ", favorite=True)
+
+    assert added["ok"] is True
+    assert added["data"]["favorite"] is True
+    assert added["data"]["tags"] == ["jp", "asia"]
+    listed = api.list_locations()["data"][0]
+    assert listed["favorite"] is True
+    assert listed["tags"] == ["jp", "asia"]
+
+
+def test_update_location_keeps_and_replaces_favorite_and_tags(tmp_path):
+    api = make_api(tmp_path)
+    location_id = api.add_location("Tokyo", "35.6762", "139.6503",
+                                   tags="jp", favorite=True)["data"]["id"]
+
+    kept = api.update_location(location_id, "Osaka", "34.6812", "135.5674")
+    replaced = api.update_location(location_id, "Osaka", "34.6812", "135.5674",
+                                   tags="asia", favorite=False)
+
+    assert kept["data"]["favorite"] is True
+    assert kept["data"]["tags"] == ["jp"]
+    assert replaced["data"]["favorite"] is False
+    assert replaced["data"]["tags"] == ["asia"]
+
+
+def test_set_favorite_and_set_tags(tmp_path):
+    api = make_api(tmp_path)
+    location_id = api.add_location("Tokyo", "35.6762", "139.6503")["data"]["id"]
+
+    starred = api.set_favorite(location_id, True)
+    tagged = api.set_tags(location_id, ["JP", "asia"])
+
+    assert starred["ok"] is True
+    assert starred["data"]["favorite"] is True
+    assert tagged["ok"] is True
+    assert tagged["data"]["favorite"] is True
+    assert tagged["data"]["tags"] == ["jp", "asia"]
+    assert api.set_favorite("no-such-id", True)["ok"] is False
+    assert api.set_tags("no-such-id", "jp")["ok"] is False
+
+
+def test_list_tags_reports_tags_in_use(tmp_path):
+    api = make_api(tmp_path)
+    api.add_location("Tokyo", "35.0", "139.0", tags="jp, asia")
+    api.add_location("Osaka", "34.0", "135.0", tags=["jp"])
+
+    assert api.list_tags() == {"ok": True, "data": ["asia", "jp"]}
+
+
+def test_query_locations_filters_by_tag_and_favorites(tmp_path):
+    api = make_api(tmp_path)
+    api.add_location("Tokyo", "35.0", "139.0", tags="jp")
+    api.add_location("JPN", "36.0", "140.0", tags="jpn", favorite=True)
+    api.add_location("Dublin", "53.0", "-6.0", tags="jp", favorite=True)
+
+    tagged = api.query_locations(tag="jp")
+    favorites = api.query_locations(favorites_only=True)
+    first = api.query_locations(favorites_first=True)
+
+    assert [r["name"] for r in tagged["data"]["items"]] == ["Tokyo", "Dublin"]
+    assert [r["name"] for r in favorites["data"]["items"]] == ["JPN", "Dublin"]
+    assert [r["name"] for r in first["data"]["items"]] == [
+        "JPN", "Dublin", "Tokyo",
+    ]
+    assert first["data"]["total"] == 3
+
+
+def test_export_and_import_round_trip_favorites_and_tags(tmp_path):
+    import json
+
+    api = make_api(tmp_path)
+    api.add_location("Tokyo", "35.6762", "139.6503", tags="jp", favorite=True)
+    api.add_location("Dublin", "53.3498", "-6.2603")
+    target = tmp_path / "export.json"
+
+    api.export_locations(path=target)
+    exported = json.loads(target.read_text(encoding="utf-8"))
+
+    # The plain record keeps its four base keys; only the tagged record
+    # carries favorite and tags.
+    assert set(exported[0]) == {
+        "id", "name", "latitude", "longitude", "favorite", "tags",
+    }
+    assert exported[0]["favorite"] is True
+    assert exported[0]["tags"] == ["jp"]
+    assert set(exported[1]) == {"id", "name", "latitude", "longitude"}
+
+    fresh = make_api(tmp_path / "other")
+    result = fresh.import_locations(target.read_text(encoding="utf-8"))
+
+    assert result == {"ok": True, "data": {"added": 2, "skipped": 0}}
+    records = {r["name"]: r for r in fresh.list_locations()["data"]}
+    assert records["Tokyo"]["favorite"] is True
+    assert records["Tokyo"]["tags"] == ["jp"]
+    assert records["Dublin"]["favorite"] is False
+    assert records["Dublin"]["tags"] == []
+
+
+def test_list_history_is_empty_before_any_apply(tmp_path):
+    api = make_api(tmp_path)
+
+    assert api.list_history() == {"ok": True, "data": []}
+
+
+def test_set_location_records_history(tmp_path):
+    api = make_api(tmp_path)
+    location_id = api.add_location("Tokyo", "35.6762", "139.6503")["data"]["id"]
+
+    api.set_location(UDID, location_id)
+
+    history = api.list_history()["data"]
+    assert [entry["name"] for entry in history] == ["Tokyo"]
+    assert history[0]["latitude"] == 35.6762
+
+
+def test_set_coordinates_records_history_with_a_coordinate_name(tmp_path):
+    api = make_api(tmp_path)
+
+    api.set_coordinates(UDID, "35.68", "139.76")
+
+    history = api.list_history()["data"]
+    assert [entry["name"] for entry in history] == ["35.6800, 139.7600"]
+
+
+def test_clear_history(tmp_path):
+    api = make_api(tmp_path)
+    api.set_coordinates(UDID, "35.68", "139.76")
+
+    cleared = api.clear_history()
+
+    assert cleared == {"ok": True, "data": None}
+    assert api.list_history() == {"ok": True, "data": []}
+
+
+def test_a_history_failure_does_not_break_applying_a_location(tmp_path, monkeypatch):
+    api = make_api(tmp_path)
+    location_id = api.add_location("Tokyo", "35.6762", "139.6503")["data"]["id"]
+
+    def boom(*args, **kwargs):
+        raise RuntimeError("history is unavailable")
+
+    monkeypatch.setattr(api._store, "record_history", boom)
+
+    result = api.set_location(UDID, location_id)
+
+    assert result["ok"] is True
+    assert result["data"] == {"name": "Tokyo"}

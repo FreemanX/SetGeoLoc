@@ -34,6 +34,9 @@ LONGITUDE_MIN, LONGITUDE_MAX = -180.0, 180.0
 DEFAULT_PAGE_SIZE = 25
 MAX_PAGE_SIZE = 200
 
+# Most recent applied spots kept; older rows are trimmed on each write.
+HISTORY_LIMIT = 15
+
 # Sort keys a query accepts, mapped to their SQL column expression. Any other
 # key falls back to the insertion order.
 SORT_COLUMNS = {
@@ -51,6 +54,8 @@ CREATE TABLE IF NOT EXISTS locations (
     latitude REAL NOT NULL,
     longitude REAL NOT NULL,
     timezone TEXT,
+    favorite INTEGER NOT NULL DEFAULT 0,
+    tags TEXT NOT NULL DEFAULT '',
     seq INTEGER NOT NULL
 );
 CREATE TABLE IF NOT EXISTS routes (
@@ -59,15 +64,23 @@ CREATE TABLE IF NOT EXISTS routes (
     waypoints_json TEXT NOT NULL,
     created_at INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS history (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    latitude REAL NOT NULL,
+    longitude REAL NOT NULL,
+    applied_at INTEGER NOT NULL
+);
 CREATE INDEX IF NOT EXISTS locations_name_idx ON locations(name);
 CREATE INDEX IF NOT EXISTS locations_timezone_idx ON locations(timezone);
 CREATE INDEX IF NOT EXISTS locations_seq_idx ON locations(seq);
+CREATE INDEX IF NOT EXISTS history_applied_at_idx ON history(applied_at);
 """
 
-_SELECT_COLUMNS = "id, name, latitude, longitude, timezone"
+_SELECT_COLUMNS = "id, name, latitude, longitude, timezone, favorite, tags"
 _INSERT_LOCATION = (
-    "INSERT INTO locations (id, name, latitude, longitude, timezone, seq)"
-    " VALUES (?, ?, ?, ?, ?, ?)"
+    "INSERT INTO locations (id, name, latitude, longitude, timezone, favorite,"
+    " tags, seq) VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
 )
 
 
@@ -144,14 +157,44 @@ def _as_int(value, fallback):
         return fallback
 
 
-def _like_pattern(text):
-    """A contains-pattern for LIKE, with the pattern characters escaped.
+def _escape_like(text):
+    """Escape the LIKE pattern characters in text, without any wildcards.
 
-    A percent sign or an underscore in the search text is a literal
-    character, not a wildcard, so "100%" finds only names holding it.
+    A percent sign or an underscore in the text is a literal character,
+    not a wildcard, so "100%" matches only text holding it.
     """
-    escaped = text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-    return f"%{escaped}%"
+    return text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+def _like_pattern(text):
+    """A contains-pattern for LIKE, with the pattern characters escaped."""
+    return f"%{_escape_like(text)}%"
+
+
+def _normalize_tags(tags):
+    """Normalize tags to a lowercased, deduplicated list of non-empty strings.
+
+    Accepts None, a comma-separated string, or a list/tuple of strings.
+    Order is preserved and anything else raises StoreError.
+    """
+    if tags is None:
+        return []
+    if isinstance(tags, str):
+        items = tags.split(",")
+    elif isinstance(tags, (list, tuple)):
+        items = tags
+    else:
+        raise StoreError(
+            "Tags must be a comma-separated string or a list of strings."
+        )
+    normalized = []
+    for item in items:
+        if not isinstance(item, str):
+            raise StoreError("Each tag must be a string.")
+        tag = item.strip().lower()
+        if tag and tag not in normalized:
+            normalized.append(tag)
+    return normalized
 
 
 def _tz_offset_minutes(tz_name, now):
@@ -189,7 +232,10 @@ def _insert_location(conn, record, seq):
     """Write one record as the next row in insertion order."""
     conn.execute(_INSERT_LOCATION, (
         record["id"], record["name"], record["latitude"],
-        record["longitude"], record["timezone"], seq,
+        record["longitude"], record["timezone"],
+        1 if record["favorite"] else 0,
+        ",".join(record["tags"]),
+        seq,
     ))
 
 
@@ -221,11 +267,12 @@ class LocationStore:
                 )
             ])
 
-    def add(self, name, latitude, longitude):
+    def add(self, name, latitude, longitude, tags=None, favorite=False):
         """Validate and save a new location; return the stored record."""
         _validate(name, latitude, longitude)
         record = self._new_record(
-            name, latitude, longitude, self._tz_lookup(latitude, longitude)
+            name, latitude, longitude, self._tz_lookup(latitude, longitude),
+            tags=tags, favorite=favorite,
         )
         with self._lock:
             self._prepare()
@@ -245,32 +292,166 @@ class LocationStore:
                     raise StoreError(f"Location {location_id!r} not found.")
             self._write(delete)
 
-    def update(self, location_id, name, latitude, longitude):
-        """Rename or move a saved location; return the stored record."""
+    def update(self, location_id, name, latitude, longitude, tags=None,
+               favorite=None):
+        """Rename or move a saved location; return the stored record.
+
+        When tags or favorite is None the stored value is kept, so a
+        caller that only moves a point does not clear its tags or star.
+        """
         _validate(name, latitude, longitude)
         name = name.strip()
         latitude = float(latitude)
         longitude = float(longitude)
         timezone = self._tz_lookup(latitude, longitude)
+        normalized_tags = _normalize_tags(tags) if tags is not None else None
+        with self._lock:
+            self._prepare()
+
+            def change(conn):
+                row = conn.execute(
+                    "SELECT favorite, tags FROM locations WHERE id = ?",
+                    (location_id,),
+                ).fetchone()
+                if row is None:
+                    raise StoreError(f"Location {location_id!r} not found.")
+                new_tags = normalized_tags if normalized_tags is not None else [
+                    t for t in (row["tags"] or "").split(",") if t
+                ]
+                new_favorite = (
+                    bool(row["favorite"]) if favorite is None else bool(favorite)
+                )
+                conn.execute(
+                    "UPDATE locations SET name = ?, latitude = ?, longitude = ?,"
+                    " timezone = ?, favorite = ?, tags = ? WHERE id = ?",
+                    (name, latitude, longitude, timezone,
+                     1 if new_favorite else 0, ",".join(new_tags), location_id),
+                )
+                return {
+                    "id": location_id,
+                    "name": name,
+                    "latitude": latitude,
+                    "longitude": longitude,
+                    "timezone": timezone,
+                    "favorite": new_favorite,
+                    "tags": new_tags,
+                }
+            return self._write(change)
+
+    def set_favorite(self, location_id, favorite):
+        """Set or clear a location's star; return the updated record."""
+        return self._set_columns(location_id, favorite=1 if favorite else 0)
+
+    def set_tags(self, location_id, tags):
+        """Replace a location's tags; return the updated record."""
+        return self._set_columns(location_id, tags=",".join(_normalize_tags(tags)))
+
+    def _set_columns(self, location_id, **columns):
+        """Update the given columns of one location and return its record."""
+        assignments = ", ".join(f"{name} = ?" for name in columns)
+        values = list(columns.values())
         with self._lock:
             self._prepare()
 
             def change(conn):
                 cursor = conn.execute(
-                    "UPDATE locations SET name = ?, latitude = ?, longitude = ?,"
-                    " timezone = ? WHERE id = ?",
-                    (name, latitude, longitude, timezone, location_id),
+                    f"UPDATE locations SET {assignments} WHERE id = ?",
+                    values + [location_id],
                 )
                 if cursor.rowcount == 0:
                     raise StoreError(f"Location {location_id!r} not found.")
-            self._write(change)
-        return {
-            "id": location_id,
-            "name": name,
+                row = conn.execute(
+                    f"SELECT {_SELECT_COLUMNS} FROM locations WHERE id = ?",
+                    (location_id,),
+                ).fetchone()
+                return self._record(row)
+            return self._write(change)
+
+    def list_tags(self):
+        """Return the sorted unique non-empty tags across saved locations."""
+        with self._lock:
+            self._prepare()
+            return self._read(lambda conn: sorted({
+                tag
+                for row in conn.execute(
+                    "SELECT tags FROM locations WHERE tags <> ''"
+                )
+                for tag in row["tags"].split(",")
+                if tag
+            }))
+
+    # --- recent applied history -------------------------------------------
+
+    def record_history(self, name, latitude, longitude):
+        """Remember one applied spot, newest first, trimmed to the limit.
+
+        Re-applying a spot (within five decimals) removes the older row
+        first, so it bubbles to the top instead of appearing twice. The
+        name falls back to the formatted coordinates when it is blank.
+        """
+        validate_coordinates(latitude, longitude)
+        latitude = float(latitude)
+        longitude = float(longitude)
+        label = (
+            name.strip() if isinstance(name, str) and name.strip()
+            else f"{latitude:.4f}, {longitude:.4f}"
+        )
+        entry = {
+            "id": uuid.uuid4().hex,
+            "name": label,
             "latitude": latitude,
             "longitude": longitude,
-            "timezone": timezone,
+            "applied_at": int(time.time()),
         }
+        with self._lock:
+            self._prepare()
+
+            def add(conn):
+                conn.execute(
+                    "DELETE FROM history WHERE ROUND(latitude, 5) = ROUND(?, 5)"
+                    " AND ROUND(longitude, 5) = ROUND(?, 5)",
+                    (latitude, longitude),
+                )
+                conn.execute(
+                    "INSERT INTO history (id, name, latitude, longitude,"
+                    " applied_at) VALUES (?, ?, ?, ?, ?)",
+                    (entry["id"], entry["name"], entry["latitude"],
+                     entry["longitude"], entry["applied_at"]),
+                )
+                conn.execute(
+                    "DELETE FROM history WHERE id NOT IN ("
+                    " SELECT id FROM history"
+                    " ORDER BY applied_at DESC, rowid DESC LIMIT ?)",
+                    (HISTORY_LIMIT,),
+                )
+            self._write(add)
+        return entry
+
+    def list_history(self, limit=HISTORY_LIMIT):
+        """Return the applied spots, newest first, clamped to 1..HISTORY_LIMIT."""
+        limit = min(HISTORY_LIMIT, max(1, _as_int(limit, HISTORY_LIMIT)))
+        with self._lock:
+            self._prepare()
+            return self._read(lambda conn: [
+                {
+                    "id": row["id"],
+                    "name": row["name"],
+                    "latitude": row["latitude"],
+                    "longitude": row["longitude"],
+                    "applied_at": int(row["applied_at"]),
+                }
+                for row in conn.execute(
+                    "SELECT id, name, latitude, longitude, applied_at"
+                    " FROM history ORDER BY applied_at DESC, rowid DESC LIMIT ?",
+                    (limit,),
+                )
+            ])
+
+    def clear_history(self):
+        """Delete every applied-history row."""
+        with self._lock:
+            self._prepare()
+            self._write(lambda conn: conn.execute("DELETE FROM history"))
 
     # --- routes -----------------------------------------------------------
 
@@ -370,6 +551,8 @@ class LocationStore:
             prepared.append((
                 name.strip(), latitude, longitude,
                 self._tz_lookup(latitude, longitude),
+                _normalize_tags(entry.get("tags")),
+                bool(entry.get("favorite", False)),
             ))
         with self._lock:
             self._prepare()
@@ -384,7 +567,7 @@ class LocationStore:
                 seq = _next_seq(conn)
                 added = 0
                 skipped = 0
-                for name, latitude, longitude, timezone in prepared:
+                for name, latitude, longitude, timezone, tags, favorite in prepared:
                     key = (name, latitude, longitude)
                     if key in stored:
                         skipped += 1
@@ -392,7 +575,10 @@ class LocationStore:
                     stored.add(key)
                     _insert_location(
                         conn,
-                        self._new_record(name, latitude, longitude, timezone),
+                        self._new_record(
+                            name, latitude, longitude, timezone,
+                            tags=tags, favorite=favorite,
+                        ),
                         seq,
                     )
                     seq += 1
@@ -401,26 +587,41 @@ class LocationStore:
             return self._write(append)
 
     def query(self, filter_text="", sort_key=None, sort_ascending=True,
-              page=1, page_size=DEFAULT_PAGE_SIZE, now=None):
+              page=1, page_size=DEFAULT_PAGE_SIZE, now=None, tag="",
+              favorites_only=False, favorites_first=False):
         """Return one page of locations, filtered and sorted by SQL.
 
-        The filter matches the name or the timezone, case-insensitively,
-        and treats % and _ as literal characters. An unknown sort key keeps
-        the insertion order. A page past the last one comes back empty with
-        the real totals, so the caller can see where it landed.
+        The filter matches the name, the timezone or the tags,
+        case-insensitively, and treats % and _ as literal characters. A
+        tag filters for exact membership, so "jp" does not match "jpn".
+        An unknown sort key keeps the insertion order. A page past the
+        last one comes back empty with the real totals, so the caller can
+        see where it landed.
         """
         text = filter_text.strip() if isinstance(filter_text, str) else ""
         page = max(1, _as_int(page, 1))
         page_size = min(MAX_PAGE_SIZE, max(1, _as_int(page_size, DEFAULT_PAGE_SIZE)))
-        where, parameters = "", []
+        tag_clean = tag.strip().lower() if isinstance(tag, str) else ""
+        conditions, parameters = [], []
         if text:
             pattern = _like_pattern(text)
-            where = (
-                "WHERE (name LIKE ? ESCAPE '\\' "
-                "OR COALESCE(timezone, '') LIKE ? ESCAPE '\\')"
+            conditions.append(
+                "(name LIKE ? ESCAPE '\\' "
+                "OR COALESCE(timezone, '') LIKE ? ESCAPE '\\' "
+                "OR COALESCE(tags, '') LIKE ? ESCAPE '\\')"
             )
-            parameters = [pattern, pattern]
+            parameters += [pattern, pattern, pattern]
+        if tag_clean:
+            # The commas wrap the stored tags, so the pattern can only
+            # match a whole tag and never a prefix like "jp" in "jpn".
+            conditions.append("(',' || tags || ',') LIKE ? ESCAPE '\\'")
+            parameters.append(f"%,{_escape_like(tag_clean)},%")
+        if favorites_only:
+            conditions.append("favorite = 1")
+        where = f"WHERE {' AND '.join(conditions)}" if conditions else ""
         order = _order_by(sort_key, sort_ascending)
+        if favorites_first:
+            order = f"favorite DESC, {order}"
         count_sql = f"SELECT COUNT(*) FROM locations {where}"
         page_sql = (
             f"SELECT {_SELECT_COLUMNS} FROM locations {where}"
@@ -469,7 +670,8 @@ class LocationStore:
             raise StoreError(f"Could not read saved locations: {exc}") from exc
         return f"{stat.st_mtime_ns}:{stat.st_size}"
 
-    def _new_record(self, name, latitude, longitude, timezone):
+    def _new_record(self, name, latitude, longitude, timezone, tags=None,
+                    favorite=False):
         """Build a stored record: a fresh id, a stripped name, a resolved zone."""
         return {
             "id": uuid.uuid4().hex,
@@ -477,6 +679,8 @@ class LocationStore:
             "latitude": float(latitude),
             "longitude": float(longitude),
             "timezone": timezone,
+            "favorite": bool(favorite),
+            "tags": _normalize_tags(tags),
         }
 
     def _route(self, row):
@@ -547,6 +751,8 @@ class LocationStore:
                 "latitude": latitude,
                 "longitude": longitude,
                 "timezone": self._tz_lookup(latitude, longitude),
+                "favorite": False,
+                "tags": [],
             })
         return records
 
@@ -559,7 +765,26 @@ class LocationStore:
         # no -wal or -shm sidecar is left next to the database.
         conn.execute("PRAGMA journal_mode=DELETE")
         conn.executescript(_SCHEMA)
+        self._migrate(conn)
         return conn
+
+    def _migrate(self, conn):
+        """Add columns a database from an older release is missing.
+
+        The CREATE TABLE statements leave an existing table alone, so a
+        locations.db written before favorites and tags existed gains the
+        new columns here, on first access.
+        """
+        columns = {row[1] for row in conn.execute("PRAGMA table_info(locations)")}
+        if "favorite" not in columns:
+            conn.execute(
+                "ALTER TABLE locations ADD COLUMN favorite"
+                " INTEGER NOT NULL DEFAULT 0"
+            )
+        if "tags" not in columns:
+            conn.execute(
+                "ALTER TABLE locations ADD COLUMN tags TEXT NOT NULL DEFAULT ''"
+            )
 
     def _read(self, body):
         """Run body(conn) and return its result; failures read as StoreError."""
@@ -592,6 +817,8 @@ class LocationStore:
             "latitude": row["latitude"],
             "longitude": row["longitude"],
             "timezone": row["timezone"],
+            "favorite": bool(row["favorite"]),
+            "tags": [t for t in (row["tags"] or "").split(",") if t],
         }
         try:
             _validate(record["name"], record["latitude"], record["longitude"])

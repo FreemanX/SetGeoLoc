@@ -7,7 +7,9 @@ import sqlite3
 
 import pytest
 
-from set_geo_loc.store import DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE, LocationStore, StoreError
+from set_geo_loc.store import (
+    DEFAULT_PAGE_SIZE, HISTORY_LIMIT, MAX_PAGE_SIZE, LocationStore, StoreError,
+)
 
 ZONE = "Asia/Tokyo"
 
@@ -803,3 +805,288 @@ def test_corrupt_waypoints_json_raises(tmp_path, raw):
 
     with pytest.raises(StoreError, match="malformed"):
         make_store(path).list_routes()
+
+
+# --- favorites and tags --------------------------------------------------
+
+OLD_LOCATIONS_SCHEMA = """
+CREATE TABLE locations (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    latitude REAL NOT NULL,
+    longitude REAL NOT NULL,
+    timezone TEXT,
+    seq INTEGER NOT NULL
+);
+"""
+
+
+def test_an_older_database_gains_favorite_and_tags_columns(tmp_path):
+    path = tmp_path / "locations.db"
+    conn = sqlite3.connect(path)
+    try:
+        conn.executescript(OLD_LOCATIONS_SCHEMA)
+        conn.execute(
+            "INSERT INTO locations (id, name, latitude, longitude, timezone, seq)"
+            " VALUES ('old-id', 'Tokyo', 35.6762, 139.6503, 'Asia/Tokyo', 1)"
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    store = make_store(path)
+
+    record = store.list()[0]
+    assert record["name"] == "Tokyo"
+    assert record["favorite"] is False
+    assert record["tags"] == []
+    # The migration is idempotent: the next access is fine too.
+    assert store.list()[0]["favorite"] is False
+
+
+def test_add_stores_normalized_favorite_and_tags(tmp_path):
+    path = tmp_path / "locations.db"
+    store = make_store(path)
+
+    record = store.add("Tokyo", 35.6762, 139.6503,
+                       tags=" JP , japan , jp ", favorite=True)
+
+    assert record["favorite"] is True
+    assert record["tags"] == ["jp", "japan"]
+    stored = make_store(path).list()[0]
+    assert stored["favorite"] is True
+    assert stored["tags"] == ["jp", "japan"]
+
+
+def test_add_accepts_a_list_of_tags_and_defaults_to_none(tmp_path):
+    store = make_store(tmp_path / "locations.db")
+
+    listed = store.add("Tokyo", 35.0, 139.0, tags=["A", "b", "a"])
+    plain = store.add("Dublin", 53.0, -6.0)
+
+    assert listed["tags"] == ["a", "b"]
+    assert plain["tags"] == []
+    assert plain["favorite"] is False
+
+
+@pytest.mark.parametrize("tags", [123, [1, 2], ["ok", 3], 4.5, {"jp"}])
+def test_add_rejects_malformed_tags_without_writing(tmp_path, tags):
+    path = tmp_path / "locations.db"
+    store = make_store(path)
+
+    with pytest.raises(StoreError):
+        store.add("Tokyo", 35.0, 139.0, tags=tags)
+
+    assert store.list() == []
+
+
+def test_set_favorite_and_set_tags_return_the_updated_record(tmp_path):
+    path = tmp_path / "locations.db"
+    store = make_store(path)
+    record = store.add("Tokyo", 35.6762, 139.6503)
+
+    starred = store.set_favorite(record["id"], True)
+    tagged = store.set_tags(record["id"], " JP , jp , asia ")
+
+    assert starred["favorite"] is True
+    assert starred["tags"] == []
+    assert tagged["favorite"] is True
+    assert tagged["tags"] == ["jp", "asia"]
+    assert make_store(path).list()[0]["tags"] == ["jp", "asia"]
+
+
+def test_set_favorite_and_set_tags_reject_an_unknown_id(tmp_path):
+    store = make_store(tmp_path / "locations.db")
+
+    with pytest.raises(StoreError, match="not found"):
+        store.set_favorite("no-such-id", True)
+    with pytest.raises(StoreError, match="not found"):
+        store.set_tags("no-such-id", "jp")
+
+
+def test_update_keeps_favorite_and_tags_when_omitted(tmp_path):
+    store = make_store(tmp_path / "locations.db")
+    record = store.add("Tokyo", 35.6762, 139.6503, tags="jp", favorite=True)
+
+    moved = store.update(record["id"], "Osaka", 34.6812, 135.5674)
+
+    assert moved["favorite"] is True
+    assert moved["tags"] == ["jp"]
+
+
+def test_update_replaces_favorite_and_tags_when_given(tmp_path):
+    store = make_store(tmp_path / "locations.db")
+    record = store.add("Tokyo", 35.6762, 139.6503, tags="jp", favorite=True)
+
+    changed = store.update(record["id"], "Tokyo", 35.6762, 139.6503,
+                           tags="asia, jp", favorite=False)
+
+    assert changed["favorite"] is False
+    assert changed["tags"] == ["asia", "jp"]
+
+
+def test_list_tags_returns_sorted_unique_tags(tmp_path):
+    store = make_store(tmp_path / "locations.db")
+    store.add("Tokyo", 35.0, 139.0, tags="jp, asia")
+    store.add("Osaka", 34.0, 135.0, tags=["jp", "asia"])
+    store.add("Dublin", 53.0, -6.0)
+
+    assert store.list_tags() == ["asia", "jp"]
+
+
+def test_import_records_preserves_optional_favorite_and_tags(tmp_path):
+    path = tmp_path / "locations.db"
+    store = make_store(path)
+
+    store.import_records([
+        {"name": "Tokyo", "latitude": 35.6762, "longitude": 139.6503,
+         "tags": ["JP", "asia"], "favorite": True},
+        {"name": "Dublin", "latitude": 53.3498, "longitude": -6.2603},
+    ])
+
+    records = {r["name"]: r for r in make_store(path).list()}
+    assert records["Tokyo"]["favorite"] is True
+    assert records["Tokyo"]["tags"] == ["jp", "asia"]
+    assert records["Dublin"]["favorite"] is False
+    assert records["Dublin"]["tags"] == []
+
+
+def test_import_records_rejects_bad_tags_without_writing(tmp_path):
+    store = make_store(tmp_path / "locations.db")
+
+    with pytest.raises(StoreError):
+        store.import_records([
+            {"name": "Tokyo", "latitude": 35.0, "longitude": 139.0},
+            {"name": "Dublin", "latitude": 53.0, "longitude": -6.0,
+             "tags": 42},
+        ])
+
+    assert store.list() == []
+
+
+# --- query: tag and favorites filters ------------------------------------
+
+
+def test_query_tag_matches_a_whole_tag_only(tmp_path):
+    store = make_store(tmp_path / "locations.db")
+    store.add("Japan", 35.0, 139.0, tags="jp")
+    store.add("JPN", 36.0, 140.0, tags="jpn")
+    store.add("Japan and Asia", 37.0, 141.0, tags="jp, asia")
+
+    # "jp" is a whole tag; it must not match the "jpn" tag.
+    assert names(store.query(tag="jp")) == ["Japan", "Japan and Asia"]
+    assert names(store.query(tag="JPN")) == ["JPN"]
+    assert names(store.query(tag="  jp  ")) == ["Japan", "Japan and Asia"]
+    assert store.query(tag="missing")["total"] == 0
+
+
+def test_query_filter_text_matches_tags(tmp_path):
+    # No timezone, so only the tags can match the filter text.
+    store = make_store(tmp_path / "locations.db", tz_lookup=lambda lat, lon: None)
+    store.add("Tokyo", 35.6762, 139.6503, tags="jp, asia")
+    store.add("Dublin", 53.3498, -6.2603, tags="europe")
+
+    assert names(store.query("asia")) == ["Tokyo"]
+    assert names(store.query("EUROPE")) == ["Dublin"]
+
+
+def test_query_favorites_only_and_favorites_first(tmp_path):
+    store = make_store(tmp_path / "locations.db")
+    store.add("Tokyo", 35.0, 139.0)
+    store.add("Osaka", 34.0, 135.0, favorite=True)
+    store.add("Dublin", 53.0, -6.0)
+
+    assert names(store.query(favorites_only=True)) == ["Osaka"]
+    assert names(store.query(favorites_first=True)) == [
+        "Osaka", "Tokyo", "Dublin",
+    ]
+    # favorites_first sorts the stars up, then keeps the usual order.
+    assert names(store.query(sort_key="name", favorites_first=True)) == [
+        "Osaka", "Dublin", "Tokyo",
+    ]
+
+
+# --- recent applied history ----------------------------------------------
+
+
+def test_record_history_is_newest_first(tmp_path):
+    store = make_store(tmp_path / "locations.db")
+
+    store.record_history("Tokyo", 35.6762, 139.6503)
+    store.record_history("Osaka", 34.6812, 135.5674)
+
+    history = store.list_history()
+    assert [entry["name"] for entry in history] == ["Osaka", "Tokyo"]
+    assert history[0]["latitude"] == 34.6812
+    assert isinstance(history[0]["applied_at"], int)
+    assert history[0]["id"]
+
+
+def test_record_history_deduplicates_and_bubbles_to_the_top(tmp_path):
+    store = make_store(tmp_path / "locations.db")
+    store.record_history("Tokyo", 35.6762, 139.6503)
+    store.record_history("Osaka", 34.6812, 135.5674)
+
+    store.record_history("Tokyo again", 35.6762, 139.6503)
+
+    history = store.list_history()
+    assert [entry["name"] for entry in history] == ["Tokyo again", "Osaka"]
+
+
+def test_record_history_trimming_keeps_the_newest(tmp_path):
+    path = tmp_path / "locations.db"
+    store = make_store(path)
+    for index in range(HISTORY_LIMIT + 3):
+        store.record_history(f"loc-{index}", float(index), float(index))
+
+    # The oldest rows are deleted, not only hidden by list_history's cap.
+    conn = sqlite3.connect(path)
+    try:
+        rows = conn.execute(
+            "SELECT name FROM history ORDER BY applied_at DESC, rowid DESC"
+        ).fetchall()
+    finally:
+        conn.close()
+    assert [row[0] for row in rows] == [
+        f"loc-{index}" for index in range(HISTORY_LIMIT + 2, 2, -1)
+    ]
+    assert len(store.list_history()) == HISTORY_LIMIT
+    assert store.list_history()[0]["name"] == f"loc-{HISTORY_LIMIT + 2}"
+    assert store.list_history()[-1]["name"] == "loc-3"
+
+
+def test_list_history_clamps_the_limit(tmp_path):
+    store = make_store(tmp_path / "locations.db")
+    for index in range(4):
+        store.record_history(f"loc-{index}", float(index), float(index))
+
+    assert len(store.list_history(limit=2)) == 2
+    assert len(store.list_history(limit=0)) == 1
+    assert len(store.list_history(limit=HISTORY_LIMIT + 5)) == 4
+
+
+def test_record_history_falls_back_to_the_coordinates_when_the_name_is_blank(tmp_path):
+    store = make_store(tmp_path / "locations.db")
+
+    entry = store.record_history("   ", 1.23456, 2.34567)
+
+    assert entry["name"] == "1.2346, 2.3457"
+    assert store.list_history()[0]["name"] == "1.2346, 2.3457"
+
+
+def test_record_history_rejects_bad_coordinates(tmp_path):
+    store = make_store(tmp_path / "locations.db")
+
+    with pytest.raises(StoreError):
+        store.record_history("Nowhere", 99.0, 0.0)
+
+    assert store.list_history() == []
+
+
+def test_clear_history_deletes_every_row(tmp_path):
+    store = make_store(tmp_path / "locations.db")
+    store.record_history("Tokyo", 35.6762, 139.6503)
+
+    store.clear_history()
+
+    assert store.list_history() == []

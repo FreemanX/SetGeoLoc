@@ -288,7 +288,8 @@ class Api:
             return _fail(exc)
 
     def query_locations(self, filter_text="", sort_key=None, sort_ascending=True,
-                        page=1, page_size=25):
+                        page=1, page_size=25, tag="", favorites_only=False,
+                        favorites_first=False):
         """One page of saved locations, filtered and sorted in SQL.
 
         Returns the page of records with their local times, plus the
@@ -305,6 +306,9 @@ class Api:
                 page=page,
                 page_size=page_size,
                 now=moment,
+                tag=tag,
+                favorites_only=favorites_only,
+                favorites_first=favorites_first,
             )
             result["items"] = [
                 self._with_local_time(r, now=moment) for r in result["items"]
@@ -313,11 +317,11 @@ class Api:
         except Exception as exc:
             return _fail(exc)
 
-    def add_location(self, name, latitude, longitude):
+    def add_location(self, name, latitude, longitude, tags=None, favorite=False):
         try:
             lat = _to_float(latitude, "Latitude")
             lon = _to_float(longitude, "Longitude")
-            record = self._store.add(name, lat, lon)
+            record = self._store.add(name, lat, lon, tags=tags, favorite=favorite)
             return _ok(self._with_local_time(record))
         except Exception as exc:
             return _fail(exc)
@@ -329,12 +333,53 @@ class Api:
         except Exception as exc:
             return _fail(exc)
 
-    def update_location(self, location_id, name, latitude, longitude):
+    def update_location(self, location_id, name, latitude, longitude, tags=None,
+                        favorite=None):
         try:
             lat = _to_float(latitude, "Latitude")
             lon = _to_float(longitude, "Longitude")
-            record = self._store.update(location_id, name, lat, lon)
+            record = self._store.update(
+                location_id, name, lat, lon, tags=tags, favorite=favorite
+            )
             return _ok(self._with_local_time(record))
+        except Exception as exc:
+            return _fail(exc)
+
+    def set_favorite(self, location_id, favorite):
+        """Star or unstar a saved location."""
+        try:
+            record = self._store.set_favorite(location_id, favorite)
+            return _ok(self._with_local_time(record))
+        except Exception as exc:
+            return _fail(exc)
+
+    def set_tags(self, location_id, tags):
+        """Replace a saved location's tags."""
+        try:
+            record = self._store.set_tags(location_id, tags)
+            return _ok(self._with_local_time(record))
+        except Exception as exc:
+            return _fail(exc)
+
+    def list_tags(self):
+        """The sorted unique tags currently in use."""
+        try:
+            return _ok(self._store.list_tags())
+        except Exception as exc:
+            return _fail(exc)
+
+    def list_history(self):
+        """The recently applied spots, newest first."""
+        try:
+            return _ok(self._store.list_history())
+        except Exception as exc:
+            return _fail(exc)
+
+    def clear_history(self):
+        """Forget the recently applied spots."""
+        try:
+            self._store.clear_history()
+            return _ok()
         except Exception as exc:
             return _fail(exc)
 
@@ -367,10 +412,19 @@ class Api:
         try:
             # The export holds the record without its timezone: that value
             # is derived from the coordinates, and an import resolves it.
-            records = [
-                {key: record[key] for key in ("id", "name", "latitude", "longitude")}
-                for record in self._store.list()
-            ]
+            # favorite and tags are added only when set, so a record
+            # without them still exports with its four base keys.
+            records = []
+            for record in self._store.list():
+                entry = {
+                    key: record[key]
+                    for key in ("id", "name", "latitude", "longitude")
+                }
+                if record.get("favorite") is True:
+                    entry["favorite"] = True
+                if record.get("tags"):
+                    entry["tags"] = record["tags"]
+                records.append(entry)
             if not records:
                 return _fail("No saved locations to export.")
             text = json.dumps(records, indent=2)
@@ -483,6 +537,8 @@ class Api:
             devicectl.set_location(
                 udid, record["latitude"], record["longitude"], runner=self._runner
             )
+            self._record_history(record["name"], record["latitude"],
+                                 record["longitude"])
             with self._position_lock:
                 self._last_applied[udid] = (record["latitude"], record["longitude"])
                 self._last_udid = udid
@@ -490,7 +546,7 @@ class Api:
         except Exception as exc:
             return _fail(exc)
 
-    def set_coordinates(self, udid, latitude, longitude):
+    def set_coordinates(self, udid, latitude, longitude, label=None):
         """Send a raw point - a map click or a search pick - to the device."""
         try:
             lat = _to_float(latitude, "Latitude")
@@ -504,6 +560,7 @@ class Api:
             devicectl.set_location(
                 udid, lat, lon, runner=self._runner
             )
+            self._record_history(label, lat, lon)
             with self._position_lock:
                 self._last_applied[udid] = (lat, lon)
                 self._last_udid = udid
@@ -879,6 +936,13 @@ class Api:
         with self._position_lock:
             if self._accept_sim_position and self._movement_simulation.is_current_thread():
                 self._last_applied[udid] = (latitude, longitude)
+
+    def _record_history(self, name, latitude, longitude):
+        """Remember an applied spot; a failure never breaks the apply."""
+        try:
+            self._store.record_history(name, latitude, longitude)
+        except Exception:
+            _LOGGER.warning("could not record applied history", exc_info=True)
 
     def _find_location(self, location_id):
         for record in self._store.list():
