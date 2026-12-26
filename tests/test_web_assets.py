@@ -1,12 +1,26 @@
-"""Frontend asset checks: Leaflet is bundled locally, app.js parses, and
-the coordinate parser behaves as specified."""
+"""Frontend asset checks: Leaflet is bundled locally, every web script
+parses, and the coordinate parser behaves as specified."""
 
 import json
+import re
 import subprocess
 from pathlib import Path
 
 WEB_DIR = Path(__file__).resolve().parents[1] / "src" / "set_geo_loc" / "web"
 LEAFLET_DIR = WEB_DIR / "vendor" / "leaflet"
+
+# The app is split into ordered classic scripts that share the page
+# scope (no ES modules: pywebview loads index.html over file://, where
+# WKWebView blocks module imports). The order here is the load order.
+APP_SCRIPTS = ("state.js", "locations.js", "map.js", "movement.js", "app.js")
+
+
+def read_app_js():
+    """All app scripts concatenated in load order, so a static check
+    sees the same source the page runs."""
+    return "\n".join(
+        (WEB_DIR / name).read_text(encoding="utf-8") for name in APP_SCRIPTS
+    )
 
 
 def test_leaflet_is_bundled_locally():
@@ -21,12 +35,16 @@ def test_index_html_references_local_leaflet():
 
 
 def test_app_js_parses():
-    result = subprocess.run(
-        ["node", "--check", str(WEB_DIR / "app.js")],
-        capture_output=True,
-        text=True,
-    )
-    assert result.returncode == 0, result.stderr
+    for name in APP_SCRIPTS:
+        result = subprocess.run(
+            ["node", "--check", str(WEB_DIR / name)],
+            capture_output=True,
+            text=True,
+        )
+        assert result.returncode == 0, name + ": " + result.stderr
+    html = (WEB_DIR / "index.html").read_text(encoding="utf-8")
+    srcs = re.findall(r'<script src="([^"]+)"', html)
+    assert srcs == ["vendor/leaflet/leaflet.js", "coords.js"] + list(APP_SCRIPTS)
 
 
 def node_eval(script):
@@ -82,7 +100,7 @@ def test_parse_coordinates_rejects_names_and_single_numbers():
 # providers, no keys, attribution required).
 
 def test_app_js_uses_brief_tile_layers():
-    js = (WEB_DIR / "app.js").read_text(encoding="utf-8")
+    js = read_app_js()
     assert "https://tile.openstreetmap.org/{z}/{x}/{y}.png" in js
     assert "(c) OpenStreetMap contributors" in js
     assert (
@@ -129,7 +147,7 @@ def test_index_has_no_three_field_form():
 
 
 def test_app_js_pins_map_clicks_like_pasted_coordinates():
-    js = (WEB_DIR / "app.js").read_text(encoding="utf-8")
+    js = read_app_js()
     # A map click must go through pinSearchResult; writing to the old
     # #latitude/#longitude inputs would throw (they no longer exist).
     assert "function onMapClick" in js
@@ -144,7 +162,7 @@ def test_app_js_pins_map_clicks_like_pasted_coordinates():
 # zoom, popup) is exercised by the main agent's GUI E2E.
 
 def test_table_row_click_zooms_and_opens_popup():
-    js = (WEB_DIR / "app.js").read_text(encoding="utf-8")
+    js = read_app_js()
     # The row click must ignore clicks on the row buttons and edit fields.
     assert "event.target.closest('button')" in js
     focus = js[js.index("function focusLocation"):]
@@ -153,7 +171,7 @@ def test_table_row_click_zooms_and_opens_popup():
 
 
 def test_locate_control_button_on_the_map():
-    js = (WEB_DIR / "app.js").read_text(encoding="utf-8")
+    js = read_app_js()
     assert "Locate set location" in js  # title and aria-label
     assert "position: 'topright'" in js
     assert "<svg" in js  # inline icon, no image asset
@@ -198,7 +216,7 @@ def test_movement_simulation_panel_has_no_start_picker():
 
 
 def test_app_js_starts_the_run_from_the_backend_position():
-    js = (WEB_DIR / "app.js").read_text(encoding="utf-8")
+    js = read_app_js()
     assert "function renderMovementSimulationStart" not in js
     assert "byId('movement-start')" not in js
     assert "'start_movement_simulation', device.udid, String(speed)" in js
@@ -209,14 +227,14 @@ def test_app_js_starts_the_run_from_the_backend_position():
 # instead of the place search.
 
 def test_search_form_is_wired_to_on_search_submit():
-    js = (WEB_DIR / "app.js").read_text(encoding="utf-8")
+    js = read_app_js()
     assert "function onSearchSubmit" in js
     wiring = js[js.index("function init()"):]
     assert "byId('search-form').addEventListener('submit', onSearchSubmit)" in wiring
 
 
 def test_logo_button_is_wired_to_the_log_window():
-    js = (WEB_DIR / "app.js").read_text(encoding="utf-8")
+    js = read_app_js()
     wiring = js[js.index("function init()") :]
     assert "byId('open-log').addEventListener('click', openLogWindow)" in wiring
     html = (WEB_DIR / "index.html").read_text(encoding="utf-8")
@@ -224,7 +242,7 @@ def test_logo_button_is_wired_to_the_log_window():
 
 
 def test_app_js_checks_the_environment_on_init():
-    js = (WEB_DIR / "app.js").read_text(encoding="utf-8")
+    js = read_app_js()
     assert "function checkEnvironment" in js
     # The check tolerates an api bridge without check_environment (the
     # minimal node harness and older backends).
@@ -313,7 +331,7 @@ CREATED_COLLECTOR = (
 
 
 def test_row_actions_are_go_and_a_menu_button():
-    js = (WEB_DIR / "app.js").read_text(encoding="utf-8")
+    js = read_app_js()
     actions = js[js.index("function locationActions") :
                  js.index("function editActions")]
     assert "textContent = 'Go';" in actions
@@ -449,19 +467,23 @@ def test_movement_simulation_line_hides_the_error_text():
 
 
 def run_app_js(statements):
-    """Load app.js in node with stub globals, then run statements inside
-    its scope; statements must print exactly one JSON line to stdout."""
+    """Load the split app scripts in node with stub globals, then run
+    statements inside their shared scope; statements must print exactly
+    one JSON line to stdout."""
+    scripts = "[" + ", ".join(json.dumps(name) for name in APP_SCRIPTS) + "]"
     script = (
         "const fs = require('fs');\n"
         # coords.js exports via module.exports only while window is
         # undefined, so it must be required BEFORE the window stub.
         "global.parseCoordinates = require('./coords.js').parseCoordinates;\n"
         "global.window = {addEventListener: function () {}};\n"
-        # L.Control.extend runs at app.js top level; circleMarker draws pins.
+        # L.Control.extend runs at map.js top level; circleMarker draws pins.
         "global.L = {Control: {extend: function () { return function () {}; }},\n"
         "  circleMarker: function () {"
         " return {addTo: function () { return this; }}; }};\n"
-        "eval(fs.readFileSync('app.js', 'utf8') + " + json.dumps(statements)
+        "eval(" + scripts + ".map(function (f) {"
+        " return fs.readFileSync(f, 'utf8'); }).join('\\n') + "
+        + json.dumps(statements)
         + ");\n"
     )
     result = node_eval(script)
@@ -846,7 +868,7 @@ def test_run_start_centers_the_device_and_enables_follow():
 
 
 def test_poll_follows_the_dot_until_a_drag_or_the_stop():
-    js = (WEB_DIR / "app.js").read_text(encoding="utf-8")
+    js = read_app_js()
     # The drag handler must be wired to the map, not just defined.
     assert "map.on('dragstart', cancelDeviceFollow)" in js
     statements = (
@@ -902,7 +924,7 @@ def test_the_frontend_receives_pushed_backend_events():
     # retire its polling fallback once check_environment reports
     # push_enabled; a dropped wiring here would silently keep polling
     # or, worse, drop events entirely.
-    js = (WEB_DIR / "app.js").read_text(encoding="utf-8")
+    js = read_app_js()
     assert "window.__onBackendEvent = function (name, payload)" in js
     assert "applyMovementSimulationStatus(result.data)" in js
     assert "applyMovementSimulationStatus(payload)" in js
@@ -1878,7 +1900,7 @@ def test_movement_panel_has_the_new_controls():
 
 
 def test_movement_controls_are_wired_in_init():
-    js = (WEB_DIR / "app.js").read_text(encoding="utf-8")
+    js = read_app_js()
     wiring = js[js.index("function init()"):]
     assert (
         "byId('movement-natural').addEventListener('change'" in wiring
@@ -1903,7 +1925,7 @@ def test_movement_controls_are_wired_in_init():
 
 
 def test_start_movement_simulation_sends_the_new_options():
-    js = (WEB_DIR / "app.js").read_text(encoding="utf-8")
+    js = read_app_js()
     # The natural/drift flags and any imported GPX route travel with the
     # start call, after the destination and loop arguments.
     assert "loop, natural, drift, state.gpxPoints" in js
@@ -1914,7 +1936,7 @@ def test_start_movement_simulation_sends_the_new_options():
 
 
 def test_export_gpx_tracks_the_device_trail():
-    js = (WEB_DIR / "app.js").read_text(encoding="utf-8")
+    js = read_app_js()
     # The export button is enabled only while the trail has points.
     assert "deviceTrailPoints.length === 0" in js
     # Preference round-trip covers the new controls.
@@ -2201,7 +2223,7 @@ def test_style_has_locations_header_rules():
 
 
 def test_locations_controls_are_wired_in_init():
-    js = (WEB_DIR / "app.js").read_text(encoding="utf-8")
+    js = read_app_js()
     wiring = js[js.index("function init()"):]
     assert (
         "byId('import-locations').addEventListener('click', "
@@ -2512,6 +2534,50 @@ def test_filter_and_sort_query_from_the_first_page():
     ]
     assert result["page"] == 1
     assert result["filter"] == "tokyo"
+
+
+def test_view_only_reloads_skip_the_full_map_list():
+    # The map's full pin list is fetched once; sorting, filtering and
+    # paging only change the visible page, so they must not re-list,
+    # while a plain reload still refreshes the map locations.
+    statements = (
+        js_page(PAGER_ELEMENTS)
+        + QUERY_API_STUB
+        + QUERY_MAP_STUBS
+        + "reloadLocations();\n"
+        + "setTimeout(function () {\n"
+        + "  const afterLoad = mapListCalls;\n"
+        + "  onPageNextClick();\n"
+        + "  setTimeout(function () {\n"
+        + "    onPagePrevClick();\n"
+        + "    setTimeout(function () {\n"
+        + "      byId('page-size').value = '50';\n"
+        + "      onPageSizeChange();\n"
+        + "      setTimeout(function () {\n"
+        + "        toggleSort('name');\n"
+        + "        setTimeout(function () {\n"
+        + "          byId('location-filter').value = 'tokyo';\n"
+        + "          onLocationFilterInput();\n"
+        + "          setTimeout(function () {\n"
+        + "            const afterViewOnly = mapListCalls;\n"
+        + "            reloadLocations();\n"
+        + "            setTimeout(function () {\n"
+        + "              console.log(JSON.stringify({\n"
+        + "                afterLoad: afterLoad,\n"
+        + "                afterViewOnly: afterViewOnly,\n"
+        + "                afterPlainReload: mapListCalls}));\n"
+        + "            }, 0);\n"
+        + "          }, 0);\n"
+        + "        }, 0);\n"
+        + "      }, 0);\n"
+        + "    }, 0);\n"
+        + "  }, 0);\n"
+        + "}, 0);"
+    )
+    result = run_app_js(statements)
+    assert result["afterLoad"] == 1
+    assert result["afterViewOnly"] == 1
+    assert result["afterPlainReload"] == 2
 
 
 def test_pager_hides_when_empty_and_respects_busy():
@@ -2858,7 +2924,7 @@ def test_style_has_locations_pager_rules():
 
 
 def test_pager_controls_are_wired_in_init():
-    js = (WEB_DIR / "app.js").read_text(encoding="utf-8")
+    js = read_app_js()
     wiring = js[js.index("function init()"):]
     assert "byId('location-filter').addEventListener('input', " \
         "onLocationFilterInput)" in wiring

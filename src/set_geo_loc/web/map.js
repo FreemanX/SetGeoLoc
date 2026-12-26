@@ -1,0 +1,447 @@
+'use strict';
+
+// --- map ---------------------------------------------------------------
+
+// The Leaflet map is created once; markers live in a layer group that is
+// emptied and refilled on every reloadLocations, mirroring renderLocations.
+// CircleMarker draws SVG only, so the bundled Leaflet needs no image assets.
+
+const TILE_LAYERS = {
+  street: {
+    url: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+    attribution: '(c) OpenStreetMap contributors',
+  },
+  satellite: {
+    url: 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
+    attribution: 'Esri, Maxar, Earthstar Geographics',
+  },
+};
+
+let map = null;
+let markerLayer = null;
+// Street-level zoom for views that jump to the position the app set on
+// the device: the locate button and the movement simulation start.
+const DEVICE_ZOOM = 16;
+// True while a movement simulation should keep the device dot centered;
+// a manual map drag (dragstart) cancels it for the rest of that run.
+let followDevice = false;
+let pendingMapRefit = null;
+
+function isMapCollapsed() {
+  const panel = byId('map-panel');
+  return Boolean(
+    panel && panel.classList && typeof panel.classList.contains === 'function' &&
+    panel.classList.contains('collapsed')
+  );
+}
+
+function setMapView(latlng, zoom) {
+  if (isMapCollapsed()) {
+    pendingMapRefit = function () {
+      map.setView(latlng, zoom);
+    };
+    return;
+  }
+  map.setView(latlng, zoom);
+}
+
+// Cancel handler for the map's dragstart event.
+function cancelDeviceFollow() {
+  followDevice = false;
+}
+let searchMarker = null;
+// Location id -> its CircleMarker, rebuilt on every render; lets a row
+// click open the popup of the marker it belongs to.
+let markerById = {};
+let markersRendered = false;
+let lastRenderedAppliedId = null;
+// The iPhone device marker and its movement-simulation trail. They live
+// outside markerLayer on purpose: the layer is emptied on every store
+// reload, while the device position is session state.
+let deviceMarker = null;
+let deviceTrail = null;
+let deviceTrailPoints = [];
+
+function initMap() {
+  if (map) return;
+  map = L.map('map');
+  const layers = {};
+  Object.keys(TILE_LAYERS).forEach(function (key) {
+    const spec = TILE_LAYERS[key];
+    layers[key] = L.tileLayer(spec.url, {
+      attribution: spec.attribution,
+      maxZoom: 19,
+    });
+  });
+  // The last base layer the user picked survives reloads.
+  const prefs = loadPrefs();
+  const initialLayer = prefs.tileLayer && TILE_LAYERS[prefs.tileLayer]
+    ? prefs.tileLayer : 'street';
+  layers[initialLayer].addTo(map);
+  // Expanded, so the control needs no icon image asset.
+  L.control.layers(layers, null, { collapsed: false }).addTo(map);
+  map.on('baselayerchange', function (event) {
+    savePrefs({ tileLayer: event.name });
+  });
+  map.addControl(new LocateControl());
+  markerLayer = L.layerGroup().addTo(map);
+  // Route waypoints get their own layer: a store reload clears the
+  // saved-location markers, and must not touch the running route.
+  waypointLayer = L.layerGroup().addTo(map);
+  map.setView([0, 0], 2);
+  map.on('click', onMapClick);
+  map.on('dragstart', cancelDeviceFollow);
+}
+
+function renderMarkers() {
+  if (!map) return;
+  markerLayer.clearLayers();
+  markerById = {};
+  state.mapLocations.forEach(function (location) {
+    const marker = locationMarker(location);
+    markerLayer.addLayer(marker);
+    markerById[location.id] = marker;
+  });
+  const appliedChanged = lastRenderedAppliedId !== state.lastAppliedId;
+  const firstRender = !markersRendered;
+  markersRendered = true;
+  lastRenderedAppliedId = state.lastAppliedId;
+  updateMapView(firstRender, appliedChanged);
+}
+
+function locationMarker(location) {
+  // All saved locations render alike: the device marker is the live
+  // indicator of the applied position now, and the table keeps the
+  // "current" badge.
+  const marker = L.circleMarker([location.latitude, location.longitude], {
+    radius: 5,
+    className: 'map-marker',
+  });
+  marker.bindPopup(markerPopup(location));
+  return marker;
+}
+
+function markerPopup(location) {
+  const popup = document.createElement('div');
+  const name = document.createElement('strong');
+  name.textContent = location.name;
+  const coords = document.createElement('div');
+  coords.textContent = fmtCoord(location.latitude) + ', ' +
+    fmtCoord(location.longitude);
+  popup.appendChild(name);
+  popup.appendChild(coords);
+  return popup;
+}
+
+// View policy: empty list resets to the world view; a newly applied
+// location pans to it; the first render fits all markers. Other reloads
+// (add, remove, external file change) keep the user's pan and zoom.
+
+function updateMapView(firstRender, appliedChanged) {
+  if (!state.mapLocations.length) {
+    resetMapView();
+    return;
+  }
+  if (appliedChanged && state.lastAppliedId) {
+    const applied = state.mapLocations.find(function (l) {
+      return l.id === state.lastAppliedId;
+    });
+    if (applied) {
+      map.setView([applied.latitude, applied.longitude],
+        Math.max(map.getZoom(), 5));
+      return;
+    }
+  }
+  if (firstRender) fitToMarkers();
+}
+
+function fitToMarkers() {
+  if (isMapCollapsed()) {
+    pendingMapRefit = fitToMarkers;
+    return;
+  }
+  const bounds = L.latLngBounds(state.mapLocations.map(function (l) {
+    return [l.latitude, l.longitude];
+  }));
+  // maxZoom keeps a single location from zooming in to street level.
+  map.fitBounds(bounds, { padding: [30, 30], maxZoom: 12 });
+}
+
+// A table row click pans/zooms to the location and opens its popup. The
+// view also keeps the device's point in frame, so focusing a row never
+// hides where the device currently is.
+
+function focusLocation(location) {
+  if (!map) return;
+  // A manual jump ends follow mode for this view; the locate button
+  // re-arms it.
+  cancelDeviceFollow();
+  const points = [[location.latitude, location.longitude]];
+  if (state.devicePosition) {
+    points.push([
+      state.devicePosition.latitude, state.devicePosition.longitude,
+    ]);
+  }
+  if (isMapCollapsed()) {
+    pendingMapRefit = function () {
+      focusLocation(location);
+    };
+  }
+  map.fitBounds(L.latLngBounds(points), {maxZoom: 14});
+  const marker = markerById[location.id];
+  if (marker) marker.openPopup();
+}
+
+// Reset the view: over all markers, or the world view when the store
+// is empty. Shared by the locate control and the empty-list render.
+
+function resetMapView() {
+  if (!state.mapLocations.length) {
+    map.setView([0, 0], 2);
+    return;
+  }
+  fitToMarkers();
+}
+
+// --- locate control ---------------------------------------------------
+
+// A hand-rolled Leaflet control (no plugin): one button that jumps to the
+// location applied last in this session, or resets the view when nothing
+// was applied. The icon is inline SVG (ASCII source, no image asset) and
+// follows the button color through currentColor.
+
+const LOCATE_ICON =
+  '<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">' +
+  '<circle cx="8" cy="8" r="4" fill="none" stroke="currentColor" stroke-width="1.5"/>' +
+  '<circle cx="8" cy="8" r="1.5" fill="currentColor"/>' +
+  '<path d="M8 0.5v2.5M8 13v2.5M0.5 8h2.5M13 8h2.5" stroke="currentColor" stroke-width="1.5"/>' +
+  '</svg>';
+
+const LocateControl = L.Control.extend({
+  options: { position: 'topright' },
+  onAdd: function () {
+    const container = L.DomUtil.create('div', 'leaflet-bar locate-control');
+    const button = L.DomUtil.create('button', 'locate-button', container);
+    button.type = 'button';
+    button.title = 'Locate set location';
+    button.setAttribute('aria-label', 'Locate set location');
+    button.dataset.viewOnly = 'true';
+    button.innerHTML = LOCATE_ICON;
+    button.addEventListener('click', onLocateClick);
+    L.DomEvent.disableClickPropagation(container);
+    return container;
+  },
+});
+
+// The locate button: jump to the device marker's position (the live
+// position of the simulation, or the location applied last in this
+// session), or reset the view when nothing was set.
+
+function onLocateClick() {
+  if (!map) return;
+  const position = state.devicePosition;
+  if (position) {
+    map.setView([position.latitude, position.longitude], DEVICE_ZOOM);
+    followDevice = true;
+    return;
+  }
+  resetMapView();
+}
+
+// A map click pins that point the way a pasted coordinate search does:
+// the add row appears with the coordinate ready to be named. The pin
+// itself marks the point, so no transient popup is needed.
+
+function onMapClick(event) {
+  const lat = Number(event.latlng.lat.toFixed(5));
+  const lon = Number(event.latlng.lng.toFixed(5));
+  // Clear stale search results, matching the pasted-coordinate path.
+  clearSearchResults();
+  // Mirror the paste path: the point lands in the search field so it can
+  // be refined or searched before it is named and added.
+  byId('search-input').value = lat + ', ' + lon;
+  pinSearchResult({ name: null, latitude: lat, longitude: lon }, null);
+  setStatus(
+    'Pinned ' + fmtCoord(lat) + ', ' + fmtCoord(lon) +
+      '. Name it and press Add location.',
+    'info'
+  );
+}
+
+function toggleMap() {
+  const panel = byId('map-panel');
+  const collapsed = panel.classList.toggle('collapsed');
+  const button = byId('map-toggle');
+  button.textContent = collapsed ? 'Show map' : 'Hide map';
+  button.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
+  savePrefs({ mapCollapsed: collapsed });
+  if (!collapsed) {
+    map.invalidateSize();
+    if (pendingMapRefit) {
+      const refit = pendingMapRefit;
+      pendingMapRefit = null;
+      refit();
+    }
+  }
+}
+
+// --- device marker and trail -----------------------------------------
+
+// The "iPhone" marker: the position the app last set on the device
+// (backend device_position). Visually distinct from the hollow dots of
+// saved locations: a solid accent dot with a contrasting ring. While a
+// movement simulation runs it pulses, and a dashed trail shows where
+// the run went; the trail stays visible after a stop.
+
+function setDevicePosition(position) {
+  state.devicePosition = position;
+  renderDeviceMarker();
+}
+
+function refreshDevicePosition() {
+  const device = selectedDevice();
+  return call('device_position', device ? device.udid : null).then(
+    function (result) {
+      if (result.ok) setDevicePosition(result.data);
+    }
+  );
+}
+
+function renderDeviceMarker() {
+  if (!map) return;
+  const position = state.devicePosition;
+  if (!position) {
+    if (deviceMarker) {
+      map.removeLayer(deviceMarker);
+      deviceMarker = null;
+    }
+    return;
+  }
+  const latlng = [position.latitude, position.longitude];
+  if (deviceMarker) {
+    deviceMarker.setLatLng(latlng);
+    return;
+  }
+  deviceMarker = L.marker(latlng, {
+    icon: L.divIcon({
+      className: 'map-marker device',
+      iconSize: [16, 16],
+      iconAnchor: [8, 8],
+    }),
+  }).addTo(map);
+  deviceMarker.bindPopup('iPhone - set by this app');
+}
+
+function setDevicePulse(pulse) {
+  if (!deviceMarker || !deviceMarker.getElement) return;
+  const element = deviceMarker.getElement();
+  if (element) element.classList.toggle('pulse', pulse);
+}
+
+function clearDeviceTrail() {
+  if (deviceTrail) {
+    map.removeLayer(deviceTrail);
+    deviceTrail = null;
+  }
+  deviceTrailPoints = [];
+  updateActionState();
+}
+
+function extendDeviceTrail(latlng) {
+  deviceTrailPoints.push(latlng);
+  updateActionState();
+  if (deviceTrail) {
+    deviceTrail.setLatLngs(deviceTrailPoints);
+    return;
+  }
+  deviceTrail = L.polyline(deviceTrailPoints, {
+    className: 'device-trail',
+    interactive: false,
+  }).addTo(map);
+}
+
+// The planned route ahead of the device: a solid green line while the
+// run follows roads toward its destination. Cleared when the run stops,
+// wanders, or the simulated location is cleared.
+let plannedRoute = null;
+
+function updatePlannedRoute(data) {
+  if (!map) return;
+  const points = (data && data.planned_path) || [];
+  if (!points.length) {
+    clearPlannedRoute();
+    return;
+  }
+  if (!plannedRoute) {
+    plannedRoute = L.polyline(points, {
+      className: 'planned-route',
+      interactive: false,
+    }).addTo(map);
+  } else {
+    plannedRoute.setLatLngs(points);
+  }
+}
+
+function clearPlannedRoute() {
+  if (plannedRoute) {
+    map.removeLayer(plannedRoute);
+    plannedRoute = null;
+  }
+}
+
+// The route on the map: a numbered marker per waypoint, joined by a
+// thin preview line. Reached waypoints drop off as a run moves on, so
+// what is left is the route still ahead.
+
+let waypointLayer = null;
+let routePreview = null;
+
+function renderWaypointMarkers() {
+  if (!waypointLayer) return;
+  waypointLayer.clearLayers();
+  state.runWaypoints.forEach(function (point, index) {
+    waypointLayer.addLayer(L.marker([point.latitude, point.longitude], {
+      icon: L.divIcon({
+        className: 'map-marker waypoint',
+        html: String(index + 1),
+        iconSize: [18, 18],
+        iconAnchor: [9, 9],
+      }),
+    }));
+  });
+  renderRoutePreview();
+}
+
+function renderRoutePreview() {
+  if (!map) return;
+  if (routePreview) {
+    map.removeLayer(routePreview);
+    routePreview = null;
+  }
+  if (state.runWaypoints.length < 2) return;
+  routePreview = L.polyline(waypointPairs(), {
+    className: 'route-preview',
+    interactive: false,
+  }).addTo(map);
+}
+
+// A new run restarts the trail from the run's start position; the
+// device marker pulses while the run is active.
+
+function beginDeviceTrail(current) {
+  clearDeviceTrail();
+  if (!current) return;
+  setDevicePosition({latitude: current.lat, longitude: current.lon});
+  extendDeviceTrail([current.lat, current.lon]);
+  setDevicePulse(true);
+}
+
+// Move the device marker to the run's current position and extend the
+// trail by that point.
+
+function trackDeviceOnStatus(data) {
+  if (!data || !data.current) return;
+  const current = data.current;
+  setDevicePosition({latitude: current.lat, longitude: current.lon});
+  extendDeviceTrail([current.lat, current.lon]);
+}

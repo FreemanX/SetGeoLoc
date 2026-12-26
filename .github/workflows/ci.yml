@@ -22,7 +22,8 @@ jobs:
       - name: Run tests
         run: uv run pytest
       - name: Check JavaScript syntax
-        run: node --check src/set_geo_loc/web/app.js src/set_geo_loc/web/coords.js
+        run: |
+          for f in src/set_geo_loc/web/*.js; do node --check "$f"; done
       - name: Check shell script syntax
         run: bash -n packaging/SetGeoLoc scripts/build_release.sh
       - name: Verify the release build
