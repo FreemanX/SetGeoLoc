@@ -5435,13 +5435,11 @@ def test_map_route_control_renders_a_floating_waypoint_list():
         "map-route-draw", "map-route-reverse", "map-route-clear"]
 
 
-def test_floating_waypoint_list_removes_clears_and_adds_pins():
+def test_floating_waypoint_list_removes_and_clears():
     statements = (
         js_page()
         + MAP_FIXTURES
         + WAYPOINT_DOM
-        + "state.searchPin = {name: 'Tokyo', latitude: 35.5,\n"
-        + "  longitude: 139.5};\n"
         + "state.runWaypoints = [{latitude: 1, longitude: 2},\n"
         + "  {latitude: 3, longitude: 4}, {latitude: 5, longitude: 6}];\n"
         + "const container = document.createElement('div');\n"
@@ -5450,29 +5448,17 @@ def test_floating_waypoint_list_removes_clears_and_adds_pins():
         + "const actions = container.childNodes[1];\n"
         + "list.childNodes[1].childNodes[3].handlers.click();\n"
         + "const afterRemove = state.runWaypoints.slice();\n"
-        + "const pinButton = actions.childNodes.filter(function (b) {\n"
-        + "  return b.className === 'map-route-add-pin'; })[0];\n"
-        + "pinButton.handlers.click();\n"
-        + "const afterPin = state.runWaypoints.slice();\n"
         + "const clearButton = actions.childNodes.filter(function (b) {\n"
         + "  return b.className === 'map-route-clear'; })[0];\n"
         + "clearButton.handlers.click();\n"
         + "console.log(JSON.stringify({afterRemove: afterRemove,\n"
-        + "  afterPin: afterPin, afterClear: state.runWaypoints,\n"
-        + "  pinLabel: pinButton.textContent}));"
+        + "  afterClear: state.runWaypoints}));"
     )
     result = run_app_js(statements)
     assert result["afterRemove"] == [
         {"latitude": 1, "longitude": 2},
         {"latitude": 5, "longitude": 6},
     ]
-    # + Pin appends the pinned point to the end of the route.
-    assert result["afterPin"] == [
-        {"latitude": 1, "longitude": 2},
-        {"latitude": 5, "longitude": 6},
-        {"latitude": 35.5, "longitude": 139.5},
-    ]
-    assert result["pinLabel"] == "+ Pin"
     assert result["afterClear"] == []
 
 
@@ -5534,13 +5520,6 @@ def test_map_route_control_has_waypoint_list_propagation_guards():
     assert "'map-waypoint-list'" in js
     assert "'map-waypoint-item'" in js
     assert "reorderRunWaypoint(fromIndex, index)" in js
-    # Pinning or clearing a pin refreshes the control so + Pin follows.
-    pin = js[js.index("function pinSearchResult"):]
-    pin = pin[:pin.index("function clearSearchPin")]
-    assert "updateMapRouteControl()" in pin
-    clear = js[js.index("function clearSearchPin"):]
-    clear = clear[:clear.index("function goTo")]
-    assert "updateMapRouteControl()" in clear
     css = (WEB_DIR / "style.css").read_text(encoding="utf-8")
     assert ".map-waypoint-list {" in css
     assert ".map-waypoint-item.dragging {" in css

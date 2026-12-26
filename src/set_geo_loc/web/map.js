@@ -403,17 +403,6 @@ function buildMapRouteControl(container) {
   drawButton.addEventListener('click', toggleRouteDrawMode);
   actions.appendChild(drawButton);
 
-  if (state.searchPin) {
-    const pinButton = document.createElement('button');
-    pinButton.type = 'button';
-    pinButton.className = 'map-route-add-pin';
-    pinButton.textContent = '+ Pin';
-    pinButton.addEventListener('click', function () {
-      addWaypointPoint(pinnedPoint(), state.searchPin.name || 'pinned point');
-    });
-    actions.appendChild(pinButton);
-  }
-
   if (state.runWaypoints.length >= 2) {
     const reverseButton = document.createElement('button');
     reverseButton.type = 'button';

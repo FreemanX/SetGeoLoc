@@ -1223,9 +1223,6 @@ function pinSearchResult(result, zoom) {
   if (result.name) byId('name').value = result.name;
   byId('add-form').classList.remove('hidden');
   updateActionState();
-  if (typeof updateMapRouteControl === 'function') {
-    updateMapRouteControl();
-  }
 }
 
 function clearSearchPin() {
@@ -1240,9 +1237,6 @@ function clearSearchPin() {
   const clear = byId('search-clear');
   if (clear) clear.classList.add('hidden');
   updateActionState();
-  if (typeof updateMapRouteControl === 'function') {
-    updateMapRouteControl();
-  }
 }
 
 // Go to sends the point the search panel currently represents to the
