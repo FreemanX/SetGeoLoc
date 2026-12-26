@@ -103,6 +103,30 @@ function initMap() {
   map.setView([0, 0], 2);
   map.on('click', onMapClick);
   map.on('dragstart', cancelDeviceFollow);
+  map.on('popupopen', centerOpenPopup);
+}
+
+// Center the opened popup and its anchor point inside the map view so
+// the full popup is immediately visible without dragging the map.
+function centerOpenPopup(event) {
+  const popup = event && event.popup;
+  if (!popup || !map ||
+      typeof popup.getLatLng !== 'function' ||
+      typeof map.project !== 'function' ||
+      typeof map.unproject !== 'function' ||
+      typeof map.panTo !== 'function') {
+    return;
+  }
+  const latlng = popup.getLatLng();
+  if (!latlng) return;
+  const el = typeof popup.getElement === 'function' ? popup.getElement() : null;
+  const height = el && el.offsetHeight ? el.offsetHeight : 140;
+  const zoom = map.getZoom();
+  const anchor = map.project(latlng, zoom);
+  // Leaflet anchors the popup above its point, so shifting the map
+  // center upward by half the popup height centers the pair together.
+  const centered = map.unproject([anchor.x, anchor.y - height / 2], zoom);
+  map.panTo(centered, { animate: true });
 }
 
 function renderMarkers() {
@@ -308,6 +332,21 @@ function mapRouteDrawLabel() {
     : 'Draw route';
 }
 
+// Stop a DOM click/pointer event from reaching the Leaflet map beneath
+// a floating control. Must run BEFORE any handler that rebuilds the
+// control DOM, otherwise the detached button's click still lands on the
+// map (which in draw mode would add a ghost waypoint under the button).
+function stopMapEvent(event) {
+  if (!event) return;
+  if (typeof L !== 'undefined' && L.DomEvent &&
+      typeof L.DomEvent.stopPropagation === 'function') {
+    L.DomEvent.stopPropagation(event);
+  }
+  if (typeof event.stopPropagation === 'function') {
+    event.stopPropagation();
+  }
+}
+
 // One draggable row of the floating waypoint list: a grip, the 1-based
 // number, the coordinates (click to pan there) and a remove button. The
 // drag events reorder the route through reorderRunWaypoint.
@@ -335,7 +374,8 @@ function buildWaypointListItem(point, index) {
   coords.className = 'waypoint-coords';
   coords.textContent = fmtCoord(point.latitude) + ', ' +
     fmtCoord(point.longitude);
-  coords.addEventListener('click', function () {
+  coords.addEventListener('click', function (event) {
+    stopMapEvent(event);
     if (map && typeof map.panTo === 'function') {
       map.panTo([point.latitude, point.longitude]);
     }
@@ -348,7 +388,8 @@ function buildWaypointListItem(point, index) {
   remove.setAttribute('aria-label', 'Remove waypoint ' + (index + 1));
   remove.title = 'Remove waypoint';
   remove.textContent = '\u00d7';
-  remove.addEventListener('click', function () {
+  remove.addEventListener('click', function (event) {
+    stopMapEvent(event);
     removeRunWaypoint(index);
   });
   item.appendChild(remove);
@@ -431,7 +472,10 @@ function buildMapRouteControl(container) {
   drawButton.className = 'map-route-draw' +
     (state.routeDrawMode ? ' active' : '');
   drawButton.textContent = mapRouteDrawLabel();
-  drawButton.addEventListener('click', toggleRouteDrawMode);
+  drawButton.addEventListener('click', function (event) {
+    stopMapEvent(event);
+    toggleRouteDrawMode();
+  });
   actions.appendChild(drawButton);
 
   if (state.runWaypoints.length >= 2) {
@@ -439,7 +483,10 @@ function buildMapRouteControl(container) {
     reverseButton.type = 'button';
     reverseButton.className = 'map-route-reverse';
     reverseButton.textContent = 'Reverse';
-    reverseButton.addEventListener('click', onReverseRouteClick);
+    reverseButton.addEventListener('click', function (event) {
+      stopMapEvent(event);
+      onReverseRouteClick();
+    });
     actions.appendChild(reverseButton);
   }
 
@@ -448,7 +495,10 @@ function buildMapRouteControl(container) {
     clearButton.type = 'button';
     clearButton.className = 'map-route-clear';
     clearButton.textContent = 'Clear';
-    clearButton.addEventListener('click', clearRunRoute);
+    clearButton.addEventListener('click', function (event) {
+      stopMapEvent(event);
+      clearRunRoute();
+    });
     actions.appendChild(clearButton);
   }
 
@@ -502,6 +552,13 @@ function onLocateClick() {
 // mode the same click appends a waypoint to the run's route instead.
 
 function onMapClick(event) {
+  // Ignore clicks originating inside any floating Leaflet control
+  // (e.g. waypoint list remove/clear buttons in draw mode).
+  const origTarget = event && event.originalEvent && event.originalEvent.target;
+  if (origTarget && typeof origTarget.closest === 'function' &&
+      origTarget.closest('.leaflet-control, .leaflet-popup')) {
+    return;
+  }
   if (state.routeDrawMode) {
     addWaypointPoint(
       {latitude: event.latlng.lat, longitude: event.latlng.lng},

@@ -5746,3 +5746,74 @@ def test_location_row_puts_the_star_before_the_name():
     assert result["second"] is True
     assert result["nameText"] == "Home"
     assert result["starCls"] == "fav-toggle active"
+
+
+def test_center_open_popup_pans_anchor_and_popup_into_center():
+    js = read_app_js()
+    assert "map.on('popupopen', centerOpenPopup);" in js
+    statements = (
+        js_page()
+        + "const panned = [];\n"
+        + "map = {\n"
+        + "  getZoom: function () { return 15; },\n"
+        + "  project: function (ll, z) { return {x: ll.lng * 100, y: ll.lat * 100}; },\n"
+        + "  unproject: function (pt, z) { return {lat: pt[1] / 100, lng: pt[0] / 100}; },\n"
+        + "  panTo: function (ll, opts) { panned.push([ll, opts]); },\n"
+        + "};\n"
+        + "centerOpenPopup({popup: {\n"
+        + "  getLatLng: function () { return {lat: 10, lng: 20}; },\n"
+        + "  getElement: function () { return {offsetHeight: 160}; },\n"
+        + "}});\n"
+        + "console.log(JSON.stringify({panned: panned}));"
+    )
+    result = run_app_js(statements)
+    assert result["panned"] == [
+        [{"lat": 9.2, "lng": 20}, {"animate": True}],
+    ]
+
+
+def test_removing_waypoint_in_draw_mode_stops_propagation_and_ignores_control_clicks():
+    statements = (
+        js_page()
+        + MAP_FIXTURES
+        + WAYPOINT_DOM
+        + "let domStopped = 0;\n"
+        + "let leafletStopped = 0;\n"
+        + "L.DomEvent = {stopPropagation: function () { leafletStopped += 1; }};\n"
+        + "state.routeDrawMode = true;\n"
+        + "state.runWaypoints = [\n"
+        + "  {latitude: 1, longitude: 2},\n"
+        + "  {latitude: 3, longitude: 4},\n"
+        + "  {latitude: 5, longitude: 6},\n"
+        + "];\n"
+        + "const container = document.createElement('div');\n"
+        + "buildMapRouteControl(container);\n"
+        + "const list = container.childNodes[0];\n"
+        + "const removeBtn = list.childNodes[1].childNodes[3];\n"
+        + "removeBtn.handlers.click({\n"
+        + "  stopPropagation: function () { domStopped += 1; }});\n"
+        + "// Even if a control click ever reached onMapClick, it must be ignored.\n"
+        + "onMapClick({\n"
+        + "  latlng: {lat: 99, lng: 99},\n"
+        + "  originalEvent: {target: {closest: function (sel) {\n"
+        + "    return sel.indexOf('.leaflet-control') >= 0 ? {} : null; }}},\n"
+        + "});\n"
+        + "console.log(JSON.stringify({\n"
+        + "  domStopped: domStopped,\n"
+        + "  leafletStopped: leafletStopped,\n"
+        + "  waypoints: state.runWaypoints}));"
+    )
+    result = run_app_js(statements)
+    assert result["domStopped"] == 1
+    assert result["leafletStopped"] == 1
+    assert result["waypoints"] == [
+        {"latitude": 1, "longitude": 2},
+        {"latitude": 5, "longitude": 6},
+    ]
+
+
+def test_active_accent_buttons_keep_contrast_on_hover():
+    css = (WEB_DIR / "style.css").read_text(encoding="utf-8")
+    assert ".map-route-control button.active:hover:not(:disabled)" in css
+    assert ".tag-pill.active:hover:not(:disabled)" in css
+    assert ".filter-chip.active:hover:not(:disabled)" in css

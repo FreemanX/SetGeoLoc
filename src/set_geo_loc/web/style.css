@@ -784,6 +784,7 @@ button.remove.armed {
   color: var(--accent);
 }
 
+.map-route-control button.active:hover:not(:disabled),
 .map-route-control button.active {
   border-color: var(--accent);
   background: var(--accent);
@@ -1163,6 +1164,7 @@ tr.location.editing {
   color: var(--accent);
 }
 
+.tag-pill.active:hover:not(:disabled),
 .tag-pill.active {
   border-color: var(--accent);
   background: var(--accent);
@@ -1217,6 +1219,7 @@ tr.location.editing {
   color: var(--accent);
 }
 
+.filter-chip.active:hover:not(:disabled),
 .filter-chip.active {
   border-color: var(--accent);
   background: var(--accent);
