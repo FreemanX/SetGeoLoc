@@ -819,12 +819,19 @@ function onHistoryGoClick() {
   }
   const entry = state.history[Number(byId('history-select').value)];
   if (!entry) return;
+  const applyAll = Boolean(
+    state.applyAllDevices && state.devices.length >= 2 &&
+    window.pywebview && window.pywebview.api &&
+    window.pywebview.api.set_coordinates_all
+  );
   runBusy(function () {
     setStatus('Applying recent spot to ' + device.name + '...', 'info');
-    return call(
-      'set_coordinates', device.udid, String(entry.latitude),
-      String(entry.longitude), entry.name
-    ).then(function (result) {
+    const request = applyAll
+      ? call('set_coordinates_all', String(entry.latitude),
+          String(entry.longitude), null, entry.name)
+      : call('set_coordinates', device.udid, String(entry.latitude),
+          String(entry.longitude), entry.name);
+    return request.then(function (result) {
       syncStoppedMovementSimulation();
       if (!result.ok) {
         setStatus(result.error, 'error');
@@ -832,13 +839,20 @@ function onHistoryGoClick() {
       }
       state.lastAppliedId = null;
       renderLocations();
-      setStatus(
-        'Sent ' + fmtCoord(entry.latitude) + ', ' +
-        fmtCoord(entry.longitude) + ' to ' + device.name + '.',
-        'success'
-      );
+      if (applyAll) {
+        setStatus(multiDeviceMessage(
+          'Sent ' + fmtCoord(entry.latitude) + ', ' +
+          fmtCoord(entry.longitude) + ' to', result.data), 'success');
+      } else {
+        setStatus(
+          'Sent ' + fmtCoord(entry.latitude) + ', ' +
+          fmtCoord(entry.longitude) + ' to ' + device.name + '.',
+          'success'
+        );
+      }
       setMapView([entry.latitude, entry.longitude], DEVICE_ZOOM);
-      return refreshDevicePosition().then(reloadHistory);
+      return refreshDevicePosition().then(reloadHistory)
+        .then(refreshDeviceStatuses);
     });
   });
 }
@@ -1115,15 +1129,26 @@ function goTo() {
     );
     return;
   }
+  const applyAll = Boolean(
+    state.applyAllDevices && state.devices.length >= 2 &&
+    window.pywebview && window.pywebview.api &&
+    window.pywebview.api.set_coordinates_all
+  );
   runBusy(function () {
     setStatus('Sending point to ' + device.name + '...', 'info');
     const label = state.searchPin && state.searchPin.name
       ? state.searchPin.name : null;
-    const request = label !== null
-      ? call('set_coordinates', device.udid, String(target.latitude),
-          String(target.longitude), label)
-      : call('set_coordinates', device.udid, String(target.latitude),
-          String(target.longitude));
+    let request;
+    if (applyAll) {
+      request = call('set_coordinates_all', String(target.latitude),
+        String(target.longitude), null, label);
+    } else if (label !== null) {
+      request = call('set_coordinates', device.udid, String(target.latitude),
+        String(target.longitude), label);
+    } else {
+      request = call('set_coordinates', device.udid, String(target.latitude),
+        String(target.longitude));
+    }
     return request.then(function (result) {
       syncStoppedMovementSimulation();
       if (!result.ok) {
@@ -1134,13 +1159,20 @@ function goTo() {
       // current highlight must not mark any row.
       state.lastAppliedId = null;
       renderLocations();
-      setStatus(
-        'Sent ' + fmtCoord(target.latitude) + ', ' +
-        fmtCoord(target.longitude) + ' to ' + device.name + '.',
-        'success'
-      );
+      if (applyAll) {
+        setStatus(multiDeviceMessage(
+          'Sent ' + fmtCoord(target.latitude) + ', ' +
+          fmtCoord(target.longitude) + ' to', result.data), 'success');
+      } else {
+        setStatus(
+          'Sent ' + fmtCoord(target.latitude) + ', ' +
+          fmtCoord(target.longitude) + ' to ' + device.name + '.',
+          'success'
+        );
+      }
       setMapView([target.latitude, target.longitude], DEVICE_ZOOM);
-      return refreshDevicePosition().then(reloadHistory);
+      return refreshDevicePosition().then(reloadHistory)
+        .then(refreshDeviceStatuses);
     });
   });
 }
@@ -1210,25 +1242,51 @@ function applyLocation(location) {
     setStatus('Select a device first.', 'error');
     return;
   }
+  const applyAll = Boolean(
+    state.applyAllDevices && state.devices.length >= 2 &&
+    window.pywebview && window.pywebview.api &&
+    window.pywebview.api.set_location_all
+  );
   runBusy(function () {
-    setStatus('Applying "' + location.name + '" to ' + device.name + '...', 'info');
-    return call('set_location', device.udid, location.id).then(function (result) {
+    setStatus('Applying "' + location.name + '" to ' +
+      (applyAll ? 'all connected devices' : device.name) + '...', 'info');
+    const request = applyAll
+      ? call('set_location_all', location.id)
+      : call('set_location', device.udid, location.id);
+    return request.then(function (result) {
       syncStoppedMovementSimulation();
       if (!result.ok) {
         setStatus(result.error, 'error');
         return;
       }
       state.lastAppliedId = location.id;
-      setStatus(
-        'Applied "' + location.name + '" at ' +
-        fmtCoord(location.latitude) + ', ' +
-        fmtCoord(location.longitude) + ' to ' + device.name + '.',
-        'success'
-      );
+      if (applyAll) {
+        setStatus(multiDeviceMessage(
+          'Applied "' + location.name + '" to', result.data), 'success');
+      } else {
+        setStatus(
+          'Applied "' + location.name + '" at ' +
+          fmtCoord(location.latitude) + ', ' +
+          fmtCoord(location.longitude) + ' to ' + device.name + '.',
+          'success'
+        );
+      }
       setMapView([location.latitude, location.longitude], DEVICE_ZOOM);
-      return reloadLocations().then(refreshDevicePosition).then(reloadHistory);
+      return reloadLocations().then(refreshDevicePosition)
+        .then(reloadHistory).then(refreshDeviceStatuses);
     });
   });
+}
+
+// The log line for a set_location_all / set_coordinates_all reply: how
+// many devices took the point, plus a failure count when any failed.
+function multiDeviceMessage(prefix, data) {
+  const applied = (data && data.applied) || [];
+  const errors = (data && data.errors) || {};
+  const failed = Object.keys(errors).length;
+  let message = prefix + ' ' + applied.length + ' device(s)';
+  if (failed > 0) message += ' (' + failed + ' failed)';
+  return message + '.';
 }
 
 // The footer button turns the device's live position into a named pin,
@@ -1264,7 +1322,8 @@ function clearSimulatedLocation() {
       clearDeviceTrail();
       clearPlannedRoute();
       setStatus('Cleared simulated location on ' + device.name + '.', 'success');
-      return reloadLocations().then(refreshDevicePosition);
+      return reloadLocations().then(refreshDevicePosition)
+        .then(refreshDeviceStatuses);
     });
   });
 }

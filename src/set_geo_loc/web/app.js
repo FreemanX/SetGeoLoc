@@ -27,6 +27,13 @@ function onDeviceChange() {
   syncDeviceSelection();
 }
 
+// The apply-to-all toggle is a plain preference: it changes where the
+// next apply or Go sends its point, nothing more.
+function onApplyAllDevicesChange() {
+  state.applyAllDevices = Boolean(byId('apply-all-devices').checked);
+  savePrefs({ applyAllDevices: state.applyAllDevices });
+}
+
 // A device switch drops the session highlight: the table's "current"
 // row only makes sense for the device it was set on. The new device's
 // applied position is recovered by matching a saved location.
@@ -93,8 +100,18 @@ function applyPrefs() {
     if (sizeSelect) sizeSelect.value = String(pageSize);
   }
   const speed = Number(prefs.movementSpeed);
-  if (isFinite(speed) && speed >= 0.5 && speed <= 40) {
+  if (isFinite(speed) && speed >= 0.5 && speed <= 160) {
     byId('movement-speed').value = String(speed);
+  }
+  const stepEl = byId('movement-step-seconds');
+  const step = Number(prefs.movementStepSeconds);
+  if (stepEl && isFinite(step) && step >= 1 && step <= 10) {
+    stepEl.value = String(step);
+  }
+  const profileEl = byId('movement-routing-profile');
+  if (profileEl &&
+      ['driving', 'foot', 'bike', 'custom'].indexOf(prefs.routingProfile) !== -1) {
+    profileEl.value = prefs.routingProfile;
   }
   const loopEl = byId('movement-loop');
   if (loopEl) loopEl.checked = prefs.movementLoop === true;
@@ -121,6 +138,9 @@ function applyPrefs() {
     applyMapHeightPct(mapHeight);
   }
   state.favoritesFirst = prefs.favoritesFirst === true;
+  state.applyAllDevices = prefs.applyAllDevices === true;
+  const applyBox = byId('apply-all-devices');
+  if (applyBox) applyBox.checked = state.applyAllDevices;
   const favFirstToggle = document.querySelector
     ? document.querySelector('[data-action="favorites-first"]') : null;
   if (favFirstToggle && 'checked' in favFirstToggle) {
@@ -141,6 +161,7 @@ function init() {
   });
   byId('refresh-devices').addEventListener('click', refreshDevices);
   byId('device-select').addEventListener('change', onDeviceChange);
+  byId('apply-all-devices').addEventListener('change', onApplyAllDevicesChange);
   byId('search-form').addEventListener('submit', onSearchSubmit);
   byId('search-results').addEventListener('change', onSearchResultPick);
   byId('go-to-button').addEventListener('click', goTo);
@@ -177,6 +198,8 @@ function init() {
   byId('movement-start-button').addEventListener('click', startMovementSimulation);
   byId('movement-pause-button').addEventListener('click', toggleMovementSimulationPause);
   byId('movement-speed').addEventListener('change', onMovementSimulationSpeedChange);
+  byId('movement-step-seconds').addEventListener('change', onMovementSimulationStepChange);
+  byId('movement-routing-profile').addEventListener('change', onRoutingProfileChange);
   byId('movement-stop-button').addEventListener('click', stopMovementSimulation);
   byId('movement-loop').addEventListener('change', onMovementSimulationLoopChange);
   byId('movement-natural').addEventListener('change', onMovementSimulationNaturalChange);

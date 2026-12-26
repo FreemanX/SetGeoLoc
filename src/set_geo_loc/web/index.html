@@ -24,6 +24,9 @@
       <section class="panel device-panel">
         <label class="field-label" for="device-select">Device</label>
         <select id="device-select"></select>
+        <label id="apply-all-row" class="check-row hidden" for="apply-all-devices">
+          <input id="apply-all-devices" type="checkbox"> Apply to all connected devices
+        </label>
         <button id="refresh-devices" type="button" class="wide">Refresh</button>
       </section>
 
@@ -69,7 +72,7 @@
       <section class="panel movement-panel">
         <h2 class="panel-title">Movement simulation</h2>
         <label class="field-label" for="movement-speed">Speed (km/h)</label>
-        <input id="movement-speed" type="number" min="0.5" max="40" step="0.5" value="10">
+        <input id="movement-speed" type="number" min="0.5" max="160" step="0.5" value="10">
         <details class="advanced-settings">
           <summary class="advanced-summary">Advanced settings</summary>
           <div class="advanced-body">
@@ -97,6 +100,15 @@
                 aria-label="Stationary GPS drift info"
                 data-tip="Wanders within 5–15 m of the start point to simulate stationary GPS noise without traveling.">i</span>
             </div>
+            <label class="field-label" for="movement-step-seconds">Step interval (s)</label>
+            <input id="movement-step-seconds" type="number" min="1" max="10" step="0.5" value="3">
+            <label class="field-label" for="movement-routing-profile">Routing profile</label>
+            <select id="movement-routing-profile">
+              <option value="driving">Driving (OSRM)</option>
+              <option value="foot">Walking (OSM.de)</option>
+              <option value="bike">Cycling (OSM.de)</option>
+              <option value="custom">Custom URL</option>
+            </select>
             <label class="field-label" for="movement-routing-url">Routing server</label>
             <input id="movement-routing-url" type="text" placeholder="Routing server URL">
             <div class="form-row form-row-pair">

@@ -4614,3 +4614,370 @@ def test_phase_four_controls_are_wired_in_init():
     assert "initFileDrop();" in wiring
     assert "document.addEventListener('keydown', onKeyDown)" in wiring
     assert "document.addEventListener('keydown', function (event) {" not in js
+
+
+# --- Chunk 5B: speed cap, step interval, routing profile, remaining
+# distance and ETA, per-device status and apply-to-all -------------------
+
+
+def test_index_has_step_interval_and_routing_profile_controls():
+    html = (WEB_DIR / "index.html").read_text(encoding="utf-8")
+    assert 'id="movement-step-seconds" type="number" min="1" max="10"' in html
+    assert 'id="movement-routing-profile"' in html
+    assert '>Driving (OSRM)<' in html
+    assert '>Walking (OSM.de)<' in html
+    assert '>Cycling (OSM.de)<' in html
+    assert '>Custom URL<' in html
+    # Step interval sits below the drift toggle; the profile sits above
+    # the routing server field it feeds.
+    assert html.index('id="movement-drift"') < html.index(
+        'id="movement-step-seconds"')
+    assert html.index('id="movement-routing-profile"') < html.index(
+        'id="movement-routing-url"')
+    assert 'id="apply-all-row"' in html
+    assert 'id="apply-all-devices"' in html
+    assert 'Apply to all connected devices' in html
+
+
+def test_chunk_5b_controls_are_wired_in_init():
+    js = read_app_js()
+    wiring = js[js.index("function init()"):]
+    assert ("byId('movement-step-seconds').addEventListener('change', "
+            "onMovementSimulationStepChange)" in wiring)
+    assert ("byId('movement-routing-profile').addEventListener('change', "
+            "onRoutingProfileChange)" in wiring)
+    assert ("byId('apply-all-devices').addEventListener('change', "
+            "onApplyAllDevicesChange)" in wiring)
+    assert "function refreshDeviceStatuses" in js
+
+
+def test_speed_cap_is_160():
+    html = (WEB_DIR / "index.html").read_text(encoding="utf-8")
+    assert 'id="movement-speed" type="number" min="0.5" max="160"' in html
+    js = read_app_js()
+    assert "speed > 160" in js
+    assert "speed > 40" not in js
+    assert "between 0.5 and 160 km/h" in js
+
+
+def test_start_movement_simulation_accepts_160_and_rejects_161():
+    statements = (
+        js_page("'movement-speed': el({value: '160'}),\n"
+                "  'movement-loop': el({checked: false}),\n"
+                "  'movement-natural': el({checked: false}),\n"
+                "  'movement-drift': el({checked: false})")
+        + "const calls = [];\n"
+        + "state.devices = [{name: 'iPhone', udid: 'UDID'}];\n"
+        + "state.selectedUdid = 'UDID';\n"
+        + "window.pywebview = {api: {start_movement_simulation: function () {\n"
+        + "  calls.push(Array.prototype.slice.call(arguments));\n"
+        + "  return Promise.resolve({ok: true, data: {running: false}});\n"
+        + "  }}};\n"
+        + "startMovementSimulation();\n"
+        + "byId('movement-speed').value = '161';\n"
+        + "startMovementSimulation();\n"
+        + "const rejected = logLatest();\n"
+        + "setTimeout(function () {\n"
+        + "  console.log(JSON.stringify({calls: calls, rejected: rejected}));\n"
+        + "}, 0);"
+    )
+    result = run_app_js(statements)
+    assert len(result["calls"]) == 1
+    assert result["calls"][0][1] == "160"
+    assert "0.5 and 160" in result["rejected"]
+
+
+def test_apply_prefs_restores_speed_step_profile_and_apply_all():
+    statements = (
+        js_page("'movement-speed': el(),\n"
+                "  'movement-step-seconds': el(),\n"
+                "  'movement-routing-profile': el(),\n"
+                "  'apply-all-devices': el()")
+        + "global.localStorage = {data: {},\n"
+        + "  getItem: function (k) { return this.data[k] || null; },\n"
+        + "  setItem: function (k, v) { this.data[k] = v; }};\n"
+        + "localStorage.setItem('set-geo-loc-prefs', JSON.stringify({\n"
+        + "  movementSpeed: 120, movementStepSeconds: 5,\n"
+        + "  routingProfile: 'bike', applyAllDevices: true}));\n"
+        + "applyPrefs();\n"
+        + "console.log(JSON.stringify({\n"
+        + "  speed: byId('movement-speed').value,\n"
+        + "  step: byId('movement-step-seconds').value,\n"
+        + "  profile: byId('movement-routing-profile').value,\n"
+        + "  applyAll: state.applyAllDevices,\n"
+        + "  checked: byId('apply-all-devices').checked}));"
+    )
+    assert run_app_js(statements) == {
+        "speed": "120", "step": "5", "profile": "bike",
+        "applyAll": True, "checked": True,
+    }
+
+
+def test_step_change_validates_saves_and_pushes_while_running():
+    statements = (
+        js_page("'movement-step-seconds': el({value: '5'}),\n"
+                "  'movement-status': el()")
+        + "global.localStorage = {data: {},\n"
+        + "  getItem: function (k) { return this.data[k] || null; },\n"
+        + "  setItem: function (k, v) { this.data[k] = v; }};\n"
+        + "const calls = [];\n"
+        + "window.pywebview = {api: {\n"
+        + "  set_movement_simulation_step_seconds: function (v) {\n"
+        + "    calls.push(v);\n"
+        + "    return Promise.resolve({ok: true, data: {running: true,\n"
+        + "      current: {lat: 35.0, lon: 139.0}, distance_m: 5,\n"
+        + "      elapsed_s: 3, following_roads: false, paused: false}});\n"
+        + "  }}};\n"
+        + "onMovementSimulationStepChange();\n"
+        + "const idle = calls.length;\n"
+        + "state.movementRunning = true;\n"
+        + "byId('movement-step-seconds').value = '11';\n"
+        + "onMovementSimulationStepChange();\n"
+        + "const invalid = calls.length;\n"
+        + "byId('movement-step-seconds').value = '5';\n"
+        + "onMovementSimulationStepChange();\n"
+        + "setTimeout(function () {\n"
+        + "  console.log(JSON.stringify({idle: idle, invalid: invalid,\n"
+        + "    calls: calls, prefs: JSON.parse("
+        + "localStorage.data['set-geo-loc-prefs'])}));\n"
+        + "}, 0);"
+    )
+    result = run_app_js(statements)
+    # Not running: only remembered. Out of range: rejected without a call.
+    assert result["idle"] == 0
+    assert result["invalid"] == 0
+    assert result["calls"] == ["5"]
+    assert result["prefs"]["movementStepSeconds"] == 5
+
+
+def test_start_movement_simulation_passes_step_seconds_only_when_non_default():
+    statements = (
+        js_page("'movement-speed': el({value: '10'}),\n"
+                "  'movement-step-seconds': el({value: '3'}),\n"
+                "  'movement-loop': el({checked: false}),\n"
+                "  'movement-natural': el({checked: false}),\n"
+                "  'movement-drift': el({checked: false})")
+        + "const calls = [];\n"
+        + "state.devices = [{name: 'iPhone', udid: 'UDID'}];\n"
+        + "state.selectedUdid = 'UDID';\n"
+        + "window.pywebview = {api: {start_movement_simulation: function () {\n"
+        + "  calls.push(Array.prototype.slice.call(arguments));\n"
+        + "  return Promise.resolve({ok: true, data: {running: false}});\n"
+        + "  }}};\n"
+        + "startMovementSimulation();\n"
+        + "byId('movement-step-seconds').value = '5';\n"
+        + "startMovementSimulation();\n"
+        + "setTimeout(function () {\n"
+        + "  console.log(JSON.stringify({calls: calls}));\n"
+        + "}, 0);"
+    )
+    result = run_app_js(statements)
+    default_call, custom_call = result["calls"]
+    # The default interval keeps the 9-argument shape; a non-default one
+    # appends step_seconds as the tenth.
+    assert len(default_call) == 9
+    assert len(custom_call) == 10
+    assert custom_call[9] == "5"
+
+
+def test_routing_profile_change_calls_backend_and_fills_url():
+    statements = (
+        js_page("'movement-routing-profile': el({value: 'bike'}),\n"
+                "  'movement-routing-url': el()")
+        + "global.localStorage = {data: {},\n"
+        + "  getItem: function (k) { return this.data[k] || null; },\n"
+        + "  setItem: function (k, v) { this.data[k] = v; }};\n"
+        + "const calls = [];\n"
+        + "window.pywebview = {api: {set_routing_profile: function (p) {\n"
+        + "  calls.push(p);\n"
+        + "  return Promise.resolve({ok: true,\n"
+        + "    data: {profile: 'bike', url: 'https://routing.example/bike'}});\n"
+        + "  }}};\n"
+        + "onRoutingProfileChange();\n"
+        + "byId('movement-routing-profile').value = 'custom';\n"
+        + "onRoutingProfileChange();\n"
+        + "setTimeout(function () {\n"
+        + "  console.log(JSON.stringify({calls: calls,\n"
+        + "    url: byId('movement-routing-url').value,\n"
+        + "    prefs: JSON.parse(localStorage.data['set-geo-loc-prefs']),\n"
+        + "    status: logLatest()}));\n"
+        + "}, 0);"
+    )
+    result = run_app_js(statements)
+    # The custom choice is only remembered; it never reaches the backend.
+    assert result["calls"] == ["bike"]
+    assert result["url"] == "https://routing.example/bike"
+    assert result["prefs"]["routingProfile"] == "custom"
+    assert result["prefs"]["routingUrl"] == "https://routing.example/bike"
+    assert result["status"] == "Routing profile: bike."
+
+
+def test_routing_url_change_marks_a_known_profile_as_custom():
+    statements = (
+        js_page("'movement-routing-profile': el({value: 'bike'}),\n"
+                "  'movement-routing-url': el({value: 'https://mine.example/route'})")
+        + "global.localStorage = {data: {},\n"
+        + "  getItem: function (k) { return this.data[k] || null; },\n"
+        + "  setItem: function (k, v) { this.data[k] = v; }};\n"
+        + "window.pywebview = {api: {set_routing_url: function (url) {\n"
+        + "  return Promise.resolve({ok: true, data: {url: url}});\n"
+        + "  }}};\n"
+        + "onRoutingUrlChange();\n"
+        + "setTimeout(function () {\n"
+        + "  console.log(JSON.stringify({\n"
+        + "    profile: byId('movement-routing-profile').value,\n"
+        + "    prefs: JSON.parse(localStorage.data['set-geo-loc-prefs'])}));\n"
+        + "}, 0);"
+    )
+    result = run_app_js(statements)
+    assert result["profile"] == "custom"
+    assert result["prefs"]["routingProfile"] == "custom"
+
+
+def test_movement_line_shows_remaining_distance_and_eta():
+    statements = (
+        js_page("'movement-status': el()")
+        + "updateMovementSimulationLine({running: true, paused: false,\n"
+        + "  current: {lat: 35.0, lon: 139.0}, distance_m: 500,\n"
+        + "  elapsed_s: 90, following_roads: true,\n"
+        + "  remaining_m: 1250, eta_s: 450});\n"
+        + "const withEta = byId('movement-status').textContent;\n"
+        + "updateMovementSimulationLine({running: true, paused: false,\n"
+        + "  current: {lat: 35.0, lon: 139.0}, distance_m: 500,\n"
+        + "  elapsed_s: 90, following_roads: true,\n"
+        + "  remaining_m: 250, eta_s: null});\n"
+        + "const noEta = byId('movement-status').textContent;\n"
+        + "updateMovementSimulationLine({running: true, paused: false,\n"
+        + "  current: {lat: 35.0, lon: 139.0}, distance_m: 500,\n"
+        + "  elapsed_s: 90, following_roads: true,\n"
+        + "  remaining_m: null, eta_s: null});\n"
+        + "const freeRoam = byId('movement-status').textContent;\n"
+        + "console.log(JSON.stringify({withEta: withEta, noEta: noEta,\n"
+        + "  freeRoam: freeRoam}));"
+    )
+    result = run_app_js(statements)
+    # The existing prefix is untouched; the suffix carries the remaining
+    # distance and, when known, the ETA.
+    assert result["withEta"] == (
+        "Running (following roads) - 0.50 km, 01:30"
+        " \u00b7 1.25 km left (ETA 07:30)")
+    assert result["noEta"] == (
+        "Running (following roads) - 0.50 km, 01:30 \u00b7 250 m left")
+    assert result["freeRoam"] == (
+        "Running (following roads) - 0.50 km, 01:30")
+
+
+def test_device_label_shows_status_tags():
+    statements = (
+        js_page()
+        + "state.deviceStatuses = {'u1': {simulating: true},\n"
+        + "  'u2': {simulating: false}};\n"
+        + "console.log(JSON.stringify([\n"
+        + "  deviceLabel({udid: 'u1', name: 'A'}),\n"
+        + "  deviceLabel({udid: 'u2', name: 'B'}),\n"
+        + "  deviceLabel({udid: 'u3', name: 'C'})]));"
+    )
+    assert run_app_js(statements) == [
+        "A - [simulating]", "B - [location set]", "C",
+    ]
+
+
+def test_render_devices_toggles_apply_all_row():
+    statements = (
+        js_page("'device-select': el(),\n"
+                "  'apply-all-row': (function () {\n"
+                "    const set = new Set(['hidden']);\n"
+                "    return el({classList: {\n"
+                "      add: function (c) { set.add(c); },\n"
+                "      remove: function (c) { set.delete(c); },\n"
+                "      toggle: function (c, on) {\n"
+                "        if (on) { set.add(c); } else { set.delete(c); } },\n"
+                "      contains: function (c) { return set.has(c); }},\n"
+                "      has: function (c) { return set.has(c); }});\n"
+                "  })(),\n"
+                "  'apply-all-devices': el({checked: false})")
+        + "state.devices = [{name: 'one', udid: 'u1'}];\n"
+        + "renderDevices();\n"
+        + "const oneHidden = byId('apply-all-row').has('hidden');\n"
+        + "state.devices = [{name: 'one', udid: 'u1'},\n"
+        + "  {name: 'two', udid: 'u2'}];\n"
+        + "state.applyAllDevices = true;\n"
+        + "renderDevices();\n"
+        + "const twoHidden = byId('apply-all-row').has('hidden');\n"
+        + "console.log(JSON.stringify({oneHidden: oneHidden,\n"
+        + "  twoHidden: twoHidden,\n"
+        + "  checked: byId('apply-all-devices').checked}));"
+    )
+    assert run_app_js(statements) == {
+        "oneHidden": True, "twoHidden": False, "checked": True,
+    }
+
+
+def test_apply_location_uses_set_location_all_when_enabled():
+    statements = (
+        js_page()
+        + "state.devices = [{name: 'a', udid: 'u1'},\n"
+        + "  {name: 'b', udid: 'u2'}];\n"
+        + "state.selectedUdid = 'u1';\n"
+        + "state.applyAllDevices = true;\n"
+        + "const single = [];\n"
+        + "const all = [];\n"
+        + "window.pywebview = {api: {\n"
+        + "  set_location: function () { single.push(\n"
+        + "    Array.prototype.slice.call(arguments));\n"
+        + "    return Promise.resolve({ok: true}); },\n"
+        + "  set_location_all: function (id) { all.push(id);\n"
+        + "    return Promise.resolve({ok: true, data: {applied: ['u1', 'u2'],\n"
+        + "      errors: {u2: 'nope'}}}); }}};\n"
+        + "reloadLocations = function () { return Promise.resolve(); };\n"
+        + "refreshDevicePosition = function () { return Promise.resolve(); };\n"
+        + "reloadHistory = function () { return Promise.resolve(); };\n"
+        + "applyLocation({id: 'loc-1', name: 'Home', latitude: 35.5,\n"
+        + "  longitude: 139.5});\n"
+        + "setTimeout(function () {\n"
+        + "  console.log(JSON.stringify({all: all, single: single,\n"
+        + "    status: logLatest()}));\n"
+        + "}, 0);"
+    )
+    result = run_app_js(statements)
+    assert result["all"] == ["loc-1"]
+    assert result["single"] == []
+    assert result["status"] == 'Applied "Home" to 2 device(s) (1 failed).'
+
+
+def test_go_to_uses_set_coordinates_all_when_enabled():
+    statements = (
+        js_page(TABLE_STUB)
+        + "state.devices = [{name: 'a', udid: 'u1'},\n"
+        + "  {name: 'b', udid: 'u2'}];\n"
+        + "state.selectedUdid = 'u1';\n"
+        + "state.applyAllDevices = true;\n"
+        + "state.searchPin = {name: 'Tokyo Tower', latitude: 35.5,\n"
+        + "  longitude: 139.5};\n"
+        + "const single = [];\n"
+        + "const all = [];\n"
+        + "window.pywebview = {api: {\n"
+        + "  set_coordinates: function () { single.push(\n"
+        + "    Array.prototype.slice.call(arguments));\n"
+        + "    return Promise.resolve({ok: true}); },\n"
+        + "  set_coordinates_all: function () { all.push(\n"
+        + "    Array.prototype.slice.call(arguments));\n"
+        + "    return Promise.resolve({ok: true, data: {applied: ['u1', 'u2'],\n"
+        + "      errors: {}}}); },\n"
+        + "  device_position: function () {\n"
+        + "    return Promise.resolve({ok: true, data: null}); },\n"
+        + "  list_history: function () {\n"
+        + "    return Promise.resolve({ok: true, data: []}); }}};\n"
+        + "reloadHistory = function () { return Promise.resolve(); };\n"
+        + "goTo();\n"
+        + "setTimeout(function () {\n"
+        + "  console.log(JSON.stringify({all: all, single: single,\n"
+        + "    status: logLatest()}));\n"
+        + "}, 0);"
+    )
+    result = run_app_js(statements)
+    # The named label travels as the fourth argument; udids stay null so
+    # the backend resolves the connected devices itself.
+    assert result["all"] == [["35.5", "139.5", None, "Tokyo Tower"]]
+    assert result["single"] == []
+    assert result["status"] == "Sent 35.5000, 139.5000 to 2 device(s)."

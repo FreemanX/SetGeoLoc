@@ -147,6 +147,15 @@ main {
   margin-bottom: 0;
 }
 
+/* The apply-to-all toggle is a compact row under the device picker; it
+   only appears once a second device is listed. No display here, so the
+   .hidden class keeps its say. */
+
+#apply-all-row {
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
 select,
 input {
   background: var(--input-bg);

@@ -10,6 +10,22 @@
 // Route-based run: the pinned points become the waypoints the route
 // visits in order; without any the simulation wanders freely.
 
+// The default step interval matches the backend default; a run started
+// without an explicit step_seconds keeps the 9-argument call shape.
+const DEFAULT_STEP_SECONDS = 3;
+
+// The URLs the named routing profiles resolve to, learned from
+// set_routing_profile replies so a typed URL can be recognised as a
+// built-in profile instead of always becoming "custom".
+const ROUTING_PROFILE_URLS = {};
+
+// The step interval field, or the default when it is missing or blank.
+function movementStepSecondsValue() {
+  const input = byId('movement-step-seconds');
+  if (!input || String(input.value).trim() === '') return DEFAULT_STEP_SECONDS;
+  return Number(input.value);
+}
+
 function onDestinationToggle() {
   if (state.runWaypoints.length) {
     clearRunRoute();
@@ -207,8 +223,13 @@ function startMovementSimulation() {
     return;
   }
   const speed = Number(byId('movement-speed').value);
-  if (!isFinite(speed) || speed < 0.5 || speed > 40) {
-    setStatus('Speed must be between 0.5 and 40 km/h.', 'error');
+  if (!isFinite(speed) || speed < 0.5 || speed > 160) {
+    setStatus('Speed must be between 0.5 and 160 km/h.', 'error');
+    return;
+  }
+  const stepSeconds = movementStepSecondsValue();
+  if (!isFinite(stepSeconds) || stepSeconds < 1 || stepSeconds > 10) {
+    setStatus('Step interval must be between 1 and 10 seconds.', 'error');
     return;
   }
   const route = state.runWaypoints;
@@ -224,13 +245,20 @@ function startMovementSimulation() {
   );
   runBusy(function () {
     setStatus('Starting movement simulation on ' + device.name + '...', 'info');
-    return call(
+    if (stepSeconds !== DEFAULT_STEP_SECONDS) {
+      savePrefs({ movementStepSeconds: stepSeconds });
+    }
+    const args = [
       'start_movement_simulation', device.udid, String(speed),
       dest ? String(dest.latitude) : null,
       dest ? String(dest.longitude) : null,
       loop, natural, drift, state.gpxPoints,
-      route.length > 1 ? waypointPairs() : null
-    ).then(function (result) {
+      route.length > 1 ? waypointPairs() : null,
+    ];
+    // A non-default interval adds the tenth argument; the default keeps
+    // the original 9-argument call shape.
+    if (stepSeconds !== DEFAULT_STEP_SECONDS) args.push(String(stepSeconds));
+    return call.apply(null, args).then(function (result) {
       if (!result.ok) {
         // Includes "no location set on the device": the simulation can
         // only start from a position the app set itself.
@@ -249,6 +277,7 @@ function startMovementSimulation() {
       updateMovementSimulationLine(result.data);
       updatePlannedRoute(result.data);
       updateActionState();
+      refreshDeviceStatuses();
       if (result.data.error) {
         setStatus('Movement simulation failed: ' + result.data.error, 'error');
       } else {
@@ -275,6 +304,7 @@ function stopMovementSimulation() {
       clearPlannedRoute();
       setDevicePulse(false);
       updateActionState();
+      refreshDeviceStatuses();
       setStatus('Movement simulation stopped.', 'success');
     });
   });
@@ -313,8 +343,8 @@ function onMovementSimulationSpeedChange() {
   savePrefs({ movementSpeed: input.value });
   if (!state.movementRunning) return;
   const speed = Number(input.value);
-  if (!isFinite(speed) || speed < 0.5 || speed > 40) {
-    setStatus('Speed must be between 0.5 and 40 km/h.', 'error');
+  if (!isFinite(speed) || speed < 0.5 || speed > 160) {
+    setStatus('Speed must be between 0.5 and 160 km/h.', 'error');
     return;
   }
   runBusy(function () {
@@ -325,6 +355,30 @@ function onMovementSimulationSpeedChange() {
       }
       updateMovementSimulationLine(result.data);
       setStatus('Speed set to ' + speed + ' km/h.', 'success');
+    });
+  });
+}
+
+// The step interval is live like the speed: the value is remembered for
+// the next run and, while a run is active, pushed right away.
+
+function onMovementSimulationStepChange() {
+  const stepSeconds = movementStepSecondsValue();
+  if (!isFinite(stepSeconds) || stepSeconds < 1 || stepSeconds > 10) {
+    setStatus('Step interval must be between 1 and 10 seconds.', 'error');
+    return;
+  }
+  savePrefs({ movementStepSeconds: stepSeconds });
+  if (!state.movementRunning) return;
+  runBusy(function () {
+    return call('set_movement_simulation_step_seconds',
+      String(stepSeconds)).then(function (result) {
+      if (!result.ok) {
+        setStatus(result.error, 'error');
+        return;
+      }
+      updateMovementSimulationLine(result.data);
+      setStatus('Step interval set to ' + stepSeconds + ' s.', 'success');
     });
   });
 }
@@ -376,6 +430,33 @@ function onMovementSimulationDriftChange() {
   });
 }
 
+// A named routing profile points the backend at its fixed endpoint; the
+// reply's URL fills the routing field, so the two controls agree.
+
+function onRoutingProfileChange() {
+  const select = byId('movement-routing-profile');
+  const profile = select ? String(select.value) : '';
+  if (!profile) return;
+  savePrefs({ routingProfile: profile });
+  if (profile === 'custom') return;
+  runBusy(function () {
+    return call('set_routing_profile', profile).then(function (result) {
+      if (!result.ok) {
+        setStatus(result.error, 'error');
+        return;
+      }
+      const url = result.data && result.data.url;
+      if (url) {
+        ROUTING_PROFILE_URLS[profile] = url;
+        const input = byId('movement-routing-url');
+        if (input) input.value = url;
+        savePrefs({ routingUrl: url });
+      }
+      setStatus('Routing profile: ' + profile + '.', 'success');
+    });
+  });
+}
+
 // The routing URL is a plain OSRM-compatible base; an empty field
 // keeps the previous server. The value persists across sessions.
 
@@ -389,6 +470,17 @@ function onRoutingUrlChange() {
       if (!result.ok) {
         setStatus(result.error, 'error');
         return;
+      }
+      // A URL that matches a known profile keeps that profile; anything
+      // else is a custom endpoint.
+      const select = byId('movement-routing-profile');
+      if (select) {
+        let profile = 'custom';
+        Object.keys(ROUTING_PROFILE_URLS).forEach(function (key) {
+          if (ROUTING_PROFILE_URLS[key] === url) profile = key;
+        });
+        select.value = profile;
+        savePrefs({ routingProfile: profile });
       }
       setStatus('Routing server set for future runs.', 'success');
     });
@@ -857,11 +949,29 @@ function updateMovementSimulationLine(data) {
   const mode = data.following_roads ? 'following roads' : 'free movement';
   // The error text stays in the log panel: raw devicectl failures are
   // too long and too technical to read on this line.
-  el.textContent = data.running
+  let text = data.running
     ? (data.paused ? 'Paused (' : 'Running (') + mode + ') - ' + line
     : 'Stopped at ' + line;
+  // Remaining distance and ETA are only meaningful while a run moves;
+  // a free roam has neither, so the suffix stays off.
+  if (data.running && data.remaining_m != null) {
+    text += ' \u00b7 ' + fmtDistance(data.remaining_m) + ' left';
+    if (data.eta_s != null) {
+      text += ' (ETA ' + fmtElapsed(data.eta_s) + ')';
+    }
+  }
+  el.textContent = text;
   el.classList.toggle('running', Boolean(data.running));
   el.classList.remove('hidden');
+}
+
+// A distance in metres as a compact human string: kilometres with two
+// decimals from a kilometre up, whole metres below that.
+function fmtDistance(meters) {
+  const value = Number(meters);
+  if (!isFinite(value)) return '';
+  if (Math.abs(value) >= 1000) return (value / 1000).toFixed(2) + ' km';
+  return Math.round(value) + ' m';
 }
 
 // The header logo opens the full log in a second window; the main log

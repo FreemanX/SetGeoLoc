@@ -6,6 +6,12 @@
 const state = {
   devices: [],
   selectedUdid: null,
+  // Per-device position and simulation state, keyed by udid; refreshed
+  // after every action that can change a device and by refreshDeviceStatuses.
+  deviceStatuses: {},
+  // When true, an apply or Go targets every connected device, not only
+  // the selected one. Persisted in prefs.
+  applyAllDevices: false,
   locations: [],
   lastAppliedId: null,
   busy: false,
@@ -231,6 +237,10 @@ function deviceLabel(device) {
     flags.push(device.boot_state);
   }
   if (flags.length) parts.push('(' + flags.join(', ') + ')');
+  const status = state.deviceStatuses && state.deviceStatuses[device.udid];
+  if (status) {
+    parts.push(status.simulating ? '[simulating]' : '[location set]');
+  }
   return parts.join(' - ');
 }
 
@@ -280,9 +290,33 @@ function renderDevices() {
     if (!stillThere) state.selectedUdid = ordered[0].udid;
     select.value = state.selectedUdid || '';
   }
+  // Apply-to-all needs more than one device to make sense, so the row
+  // stays hidden until a second one appears. The checkbox follows the
+  // persisted state, which applyPrefs restores.
+  const applyRow = byId('apply-all-row');
+  if (applyRow && applyRow.classList) {
+    applyRow.classList.toggle('hidden', state.devices.length < 2);
+  }
+  const applyBox = byId('apply-all-devices');
+  if (applyBox) applyBox.checked = state.applyAllDevices;
   // Selecting a device gates the device-scoped buttons. Startup runs the
   // scan without runBusy, so nothing else refreshes them after the scan.
   updateActionState();
+}
+
+// Pull the per-device position and simulation state so the device list
+// can show a status tag. The bridge may lack device_statuses (the node
+// harness, older backends), so the probe is guarded like the others.
+function refreshDeviceStatuses() {
+  if (!window.pywebview || !window.pywebview.api ||
+      typeof window.pywebview.api.device_statuses !== 'function') {
+    return Promise.resolve();
+  }
+  return call('device_statuses').then(function (result) {
+    if (!result.ok) return;
+    state.deviceStatuses = result.data || {};
+    renderDevices();
+  });
 }
 
 function selectedDevice() {
@@ -337,6 +371,7 @@ function scanDevices() {
     }
     state.devices = result.data;
     renderDevices();
+    refreshDeviceStatuses();
     if (!state.devices.length) {
       setStatus('No devices found. Connect an iPhone and press Refresh.', 'info');
     } else {
