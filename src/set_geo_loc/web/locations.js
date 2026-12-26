@@ -926,26 +926,7 @@ function onLocationsFileChosen() {
   if (!file) return;
   const reader = new FileReader();
   reader.onload = function () {
-    runBusy(function () {
-      return call('import_locations', String(reader.result)).then(
-        function (result) {
-          if (!result.ok) {
-            setStatus('Import failed: ' + result.error, 'error');
-            return;
-          }
-          const added = result.data.added;
-          const skipped = result.data.skipped;
-          setStatus(
-            skipped > 0
-              ? 'Imported ' + added + ' location(s), skipped ' +
-                skipped + ' duplicate(s).'
-              : 'Imported ' + added + ' location(s).',
-            'success'
-          );
-          return reloadLocations();
-        }
-      );
-    });
+    importLocationsText(String(reader.result));
   };
   reader.onerror = function () {
     setStatus('Import failed: the file could not be read.', 'error');
@@ -953,6 +934,31 @@ function onLocationsFileChosen() {
   reader.readAsText(file);
   // Clearing the field lets the same file be chosen again.
   input.value = '';
+}
+
+// The raw text path is shared by the file picker and drag-and-drop.
+
+function importLocationsText(text) {
+  runBusy(function () {
+    return call('import_locations', String(text)).then(
+      function (result) {
+        if (!result.ok) {
+          setStatus('Import failed: ' + result.error, 'error');
+          return;
+        }
+        const added = result.data.added;
+        const skipped = result.data.skipped;
+        setStatus(
+          skipped > 0
+            ? 'Imported ' + added + ' location(s), skipped ' +
+              skipped + ' duplicate(s).'
+            : 'Imported ' + added + ' location(s).',
+          'success'
+        );
+        return reloadLocations();
+      }
+    );
+  });
 }
 
 // Export writes the whole saved-locations library; the backend offers a

@@ -113,6 +113,13 @@ function applyPrefs() {
     button.textContent = 'Show map';
     button.setAttribute('aria-expanded', 'false');
   }
+  // An out-of-range or unreadable height is ignored: the CSS default
+  // stands rather than snapping the map to a bound.
+  const mapHeight = Number(prefs.mapHeightPct);
+  if (isFinite(mapHeight) && mapHeight >= MAP_HEIGHT_MIN_PCT &&
+      mapHeight <= MAP_HEIGHT_MAX_PCT) {
+    applyMapHeightPct(mapHeight);
+  }
   state.favoritesFirst = prefs.favoritesFirst === true;
   const favFirstToggle = document.querySelector
     ? document.querySelector('[data-action="favorites-first"]') : null;
@@ -125,6 +132,8 @@ function applyPrefs() {
 function init() {
   initMap();
   applyPrefs();
+  initMapSplitter();
+  initFileDrop();
   byId('open-log').addEventListener('click', openLogWindow);
   byId('map-toggle').addEventListener('click', toggleMap);
   window.addEventListener('resize', function () {
@@ -186,13 +195,7 @@ function init() {
   document.addEventListener('click', onExternalLinkClick, true);
   const scroller = document.querySelector('.table-scroll');
   if (scroller) scroller.addEventListener('scroll', closeRowMenu);
-  document.addEventListener('keydown', function (event) {
-    if (event.key === 'Escape') {
-      closeRowMenu();
-      cancelEdit();
-      cancelRouteForm();
-    }
-  });
+  document.addEventListener('keydown', onKeyDown);
   updateActionState();
   setInterval(tickClocks, 1000);
   movementPollTimer = setInterval(pollMovementSimulationStatus, 1000);
@@ -236,6 +239,150 @@ function watchStoreChanges() {
       reloadRoutes();
     }
     storeToken = result.data;
+  });
+}
+
+// --- keyboard shortcuts ------------------------------------------------
+
+// A shortcut must never steal a keystroke from a field: typing a space
+// in the filter is not a request to pause the run. Buttons count as
+// typing targets because Space activates the focused button.
+
+function isTypingTarget(target) {
+  if (!target) return false;
+  if (target.isContentEditable) return true;
+  const tag = target.tagName ? String(target.tagName).toUpperCase() : '';
+  return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' ||
+    tag === 'BUTTON';
+}
+
+function focusAndSelect(id) {
+  const el = byId(id);
+  if (!el || typeof el.focus !== 'function') return;
+  el.focus();
+  if (typeof el.select === 'function') el.select();
+}
+
+function onKeyDown(event) {
+  if (event.key === 'Escape') {
+    closeRowMenu();
+    cancelEdit();
+    cancelRouteForm();
+    return;
+  }
+  const modifier = event.metaKey || event.ctrlKey;
+  const key = event.key ? String(event.key).toLowerCase() : '';
+  if (modifier && key === 'f') {
+    event.preventDefault();
+    focusAndSelect('location-filter');
+    return;
+  }
+  if (modifier && key === 'k') {
+    event.preventDefault();
+    focusAndSelect('search-input');
+    return;
+  }
+  if ((event.key === ' ' || event.code === 'Space') &&
+      !event.metaKey && !event.ctrlKey && !event.altKey &&
+      !isTypingTarget(event.target) && state.movementRunning) {
+    event.preventDefault();
+    toggleMovementSimulationPause();
+  }
+}
+
+// --- drag-and-drop file import -----------------------------------------
+
+// A dropped file imports like the Import buttons do: a .gpx route goes
+// to the movement panel's GPX import, a .json file to the saved
+// locations import. Anything else is reported in the log.
+
+function handleDroppedFile(file) {
+  if (!file || !file.name) return;
+  const name = String(file.name).toLowerCase();
+  if (name.endsWith('.gpx')) {
+    if (state.busy) {
+      setStatus('Wait for the current operation to finish.', 'error');
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = function () {
+      importGpxText(String(reader.result), file.name);
+    };
+    reader.onerror = function () {
+      showGpxStatus('GPX import failed: the file could not be read.');
+    };
+    reader.readAsText(file);
+    return;
+  }
+  if (name.endsWith('.json')) {
+    if (state.busy) {
+      setStatus('Wait for the current operation to finish.', 'error');
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = function () {
+      importLocationsText(String(reader.result));
+    };
+    reader.onerror = function () {
+      setStatus('Import failed: the file could not be read.', 'error');
+    };
+    reader.readAsText(file);
+    return;
+  }
+  setStatus('Unsupported file. Drop a .gpx route or .json locations file.',
+    'error');
+}
+
+// Only a drag that carries files is treated as an import: text or
+// element drags inside the app must not raise the overlay. The depth
+// counter survives the dragenter/dragleave pairs that fire as the
+// pointer crosses child elements.
+
+function isFileDrag(event) {
+  const types = event && event.dataTransfer && event.dataTransfer.types;
+  if (!types) return false;
+  if (typeof types.indexOf === 'function') return types.indexOf('Files') !== -1;
+  if (typeof types.contains === 'function') return types.contains('Files');
+  return false;
+}
+
+function setDropOverlayVisible(visible) {
+  const overlay = byId('drop-overlay');
+  if (!overlay) return;
+  overlay.classList.toggle('hidden', !visible);
+  overlay.setAttribute('aria-hidden', visible ? 'false' : 'true');
+}
+
+function initFileDrop() {
+  let dragDepth = 0;
+
+  document.addEventListener('dragenter', function (event) {
+    if (!isFileDrag(event)) return;
+    event.preventDefault();
+    dragDepth += 1;
+    setDropOverlayVisible(true);
+  });
+
+  document.addEventListener('dragover', function (event) {
+    if (!isFileDrag(event)) return;
+    event.preventDefault();
+    if (event.dataTransfer) event.dataTransfer.dropEffect = 'copy';
+  });
+
+  document.addEventListener('dragleave', function (event) {
+    if (!isFileDrag(event)) return;
+    event.preventDefault();
+    dragDepth = Math.max(0, dragDepth - 1);
+    if (dragDepth === 0) setDropOverlayVisible(false);
+  });
+
+  document.addEventListener('drop', function (event) {
+    if (!isFileDrag(event)) return;
+    event.preventDefault();
+    dragDepth = 0;
+    setDropOverlayVisible(false);
+    const files = event.dataTransfer && event.dataTransfer.files;
+    if (files && files.length) handleDroppedFile(files[0]);
   });
 }
 

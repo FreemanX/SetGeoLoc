@@ -4276,3 +4276,341 @@ def test_search_input_toggles_the_clear_button():
         + "console.log(JSON.stringify({clears: clears}));"
     )
     assert run_app_js(statements) == {"clears": ["-hidden", "+hidden"]}
+
+
+# --- Phase 4: splitter, drag-and-drop import, keyboard shortcuts -------
+
+
+def test_index_has_map_splitter_between_map_and_locations_header():
+    html = (WEB_DIR / "index.html").read_text(encoding="utf-8")
+    assert 'id="map-splitter"' in html
+    assert 'role="separator"' in html
+    assert 'aria-orientation="horizontal"' in html
+    assert 'aria-label="Resize map and table"' in html
+    assert 'tabindex="0"' in html
+    # The handle sits directly under the map and above the table header.
+    assert (
+        html.index('id="map-panel"')
+        < html.index('id="map-splitter"')
+        < html.index('class="locations-header"')
+    )
+
+
+def test_index_has_drop_overlay():
+    html = (WEB_DIR / "index.html").read_text(encoding="utf-8")
+    assert 'id="drop-overlay"' in html
+    assert 'class="drop-overlay hidden"' in html
+    assert 'aria-hidden="true"' in html
+    assert "Drop a .gpx route or .json locations file to import" in html
+
+
+def test_style_has_splitter_and_overlay_rules():
+    css = (WEB_DIR / "style.css").read_text(encoding="utf-8")
+    assert ".map-splitter {" in css
+    assert "cursor: row-resize" in css
+    assert ".map-splitter::after {" in css
+    assert ".map-splitter.dragging::after" in css
+    # Collapsing the map must hide the handle and win over a dragged
+    # inline flex-basis.
+    assert ".map-panel.collapsed + .map-splitter {" in css
+    assert "flex-basis: auto !important" in css
+    assert ".drop-overlay {" in css
+    assert "pointer-events: none" in css
+    assert ".drop-overlay-card {" in css
+
+
+def test_clamp_map_height_pct_bounds_and_rejects_non_numbers():
+    statements = (
+        js_page()
+        + "console.log(JSON.stringify(["
+        + "clampMapHeightPct(45), clampMapHeightPct(5),"
+        + "clampMapHeightPct(99), clampMapHeightPct(20),"
+        + "clampMapHeightPct(75), clampMapHeightPct(NaN),"
+        + "clampMapHeightPct(Infinity), clampMapHeightPct('30'),"
+        + "clampMapHeightPct(null), clampMapHeightPct(undefined)"
+        + "]));"
+    )
+    assert run_app_js(statements) == [
+        45, 20, 75, 20, 75, None, None, None, None, None,
+    ]
+
+
+def test_apply_map_height_pct_sets_basis_and_aria_value():
+    statements = (
+        js_page()
+        + "elements['map-panel'] = el();\n"
+        + "const aria = [];\n"
+        + "elements['map-splitter'] = el({\n"
+        + "  setAttribute: function (k, v) { aria.push([k, v]); }});\n"
+        + "let invalidated = 0;\n"
+        + "map = {invalidateSize: function () { invalidated += 1; }};\n"
+        + "const applied = applyMapHeightPct(60);\n"
+        + "const ignored = applyMapHeightPct(NaN);\n"
+        + "console.log(JSON.stringify({applied: applied, ignored: ignored,\n"
+        + "  basis: byId('map-panel').style.flexBasis, aria: aria,\n"
+        + "  invalidated: invalidated}));"
+    )
+    result = run_app_js(statements)
+    assert result["applied"] == 60
+    assert result["ignored"] is None
+    assert result["basis"] == "60%"
+    assert result["aria"] == [["aria-valuenow", "60"]]
+    assert result["invalidated"] == 1
+
+
+def test_apply_prefs_restores_map_height_and_ignores_invalid_values():
+    statements = (
+        js_page()
+        + "elements['map-panel'] = el();\n"
+        + "elements['map-splitter'] = el();\n"
+        + "map = {invalidateSize: function () {}};\n"
+        + "global.localStorage = {data: {},\n"
+        + "  getItem: function (k) { return this.data[k] || null; },\n"
+        + "  setItem: function (k, v) { this.data[k] = v; }};\n"
+        + "function restore(value) {\n"
+        + "  byId('map-panel').style.flexBasis = '';\n"
+        + "  const prefs = {};\n"
+        + "  if (value !== undefined) prefs.mapHeightPct = value;\n"
+        + "  localStorage.setItem('set-geo-loc-prefs', JSON.stringify(prefs));\n"
+        + "  applyPrefs();\n"
+        + "  return byId('map-panel').style.flexBasis;\n"
+        + "}\n"
+        + "console.log(JSON.stringify({valid: restore(60), min: restore(20),\n"
+        + "  max: restore(75), low: restore(5), high: restore(95),\n"
+        + "  text: restore('abc'), missing: restore(undefined)}));"
+    )
+    assert run_app_js(statements) == {
+        "valid": "60%",
+        "min": "20%",
+        "max": "75%",
+        "low": "",
+        "high": "",
+        "text": "",
+        "missing": "",
+    }
+
+
+def test_map_splitter_drag_and_keyboard_resize_and_persist():
+    statements = (
+        js_page("'map-panel': el(), 'map-splitter': el({\n"
+                "  listeners: {},\n"
+                "  addEventListener: function (t, f) { this.listeners[t] = f; }\n"
+                "})")
+        + "const tablePanel = el({getBoundingClientRect: function () {\n"
+        + "  return {top: 0, height: 400}; }});\n"
+        + "const docListeners = {};\n"
+        + "document.addEventListener = function (t, f) { docListeners[t] = f; };\n"
+        + "document.querySelector = function () { return tablePanel; };\n"
+        + "let invalidated = 0;\n"
+        + "map = {invalidateSize: function () { invalidated += 1; }};\n"
+        + "global.localStorage = {data: {},\n"
+        + "  getItem: function (k) { return this.data[k] || null; },\n"
+        + "  setItem: function (k, v) { this.data[k] = v; }};\n"
+        + "initMapSplitter();\n"
+        + "const splitter = byId('map-splitter');\n"
+        + "splitter.listeners.mousedown({preventDefault: function () {}});\n"
+        + "docListeners.mousemove({clientY: 100});\n"
+        + "const during = byId('map-panel').style.flexBasis;\n"
+        + "docListeners.mouseup({});\n"
+        + "const savedDrag = JSON.parse(\n"
+        + "  localStorage.getItem('set-geo-loc-prefs')).mapHeightPct;\n"
+        + "splitter.listeners.keydown({key: 'ArrowDown',\n"
+        + "  preventDefault: function () {}});\n"
+        + "const afterDown = byId('map-panel').style.flexBasis;\n"
+        + "const savedDown = JSON.parse(\n"
+        + "  localStorage.getItem('set-geo-loc-prefs')).mapHeightPct;\n"
+        + "splitter.listeners.keydown({key: 'ArrowUp',\n"
+        + "  preventDefault: function () {}});\n"
+        + "const afterUp = byId('map-panel').style.flexBasis;\n"
+        + "console.log(JSON.stringify({during: during, savedDrag: savedDrag,\n"
+        + "  afterDown: afterDown, savedDown: savedDown, afterUp: afterUp,\n"
+        + "  invalidated: invalidated}));"
+    )
+    result = run_app_js(statements)
+    # A 100 px pointer inside a 400 px panel is a 25% map.
+    assert result["during"] == "25%"
+    assert result["savedDrag"] == 25
+    assert result["afterDown"] == "30%"
+    assert result["savedDown"] == 30
+    assert result["afterUp"] == "25%"
+    # One invalidate per apply, plus the mouseup's own refit.
+    assert result["invalidated"] == 4
+
+
+def test_handle_dropped_gpx_file_routes_to_import_gpx():
+    statements = (
+        js_page()
+        + MAP_FIXTURES
+        + "elements['movement-clear-gpx'] = el({classList: classListSpy()});\n"
+        + "elements['movement-gpx-status'] = el();\n"
+        + "global.FileReader = function () {\n"
+        + "  this.readAsText = function () {\n"
+        + "    this.result = '<gpx></gpx>';\n"
+        + "    this.onload();\n"
+        + "  };\n"
+        + "};\n"
+        + "const calls = [];\n"
+        + "window.pywebview = {api: {\n"
+        + "  import_gpx: function (text) {\n"
+        + "    calls.push(text);\n"
+        + "    return Promise.resolve({ok: true, data: {\n"
+        + "      points: [[35.0, 139.0], [35.001, 139.001]], count: 2}});\n"
+        + "  }}};\n"
+        + "handleDroppedFile({name: 'Morning Route.GPX'});\n"
+        + "setTimeout(function () {\n"
+        + "  console.log(JSON.stringify({calls: calls, gpx: state.gpxPoints,\n"
+        + "    status: byId('movement-gpx-status').textContent}));\n"
+        + "}, 0);"
+    )
+    result = run_app_js(statements)
+    assert result["calls"] == ["<gpx></gpx>"]
+    assert result["gpx"] == [[35.0, 139.0], [35.001, 139.001]]
+    assert result["status"] == (
+        "Imported 2 points from Morning Route.GPX; "
+        "the next run follows this route."
+    )
+
+
+def test_handle_dropped_json_file_routes_to_import_locations():
+    statements = (
+        js_page()
+        + "global.FileReader = function () {\n"
+        + "  this.readAsText = function () {\n"
+        + "    this.result = '[{\"name\": \"Dublin\"}]';\n"
+        + "    this.onload();\n"
+        + "  };\n"
+        + "};\n"
+        + "const calls = [];\n"
+        + "window.pywebview = {api: {\n"
+        + "  import_locations: function (text) {\n"
+        + "    calls.push(text);\n"
+        + "    return Promise.resolve({ok: false, error: 'stop here'});\n"
+        + "  }}};\n"
+        + "handleDroppedFile({name: 'locations.JSON'});\n"
+        + "setTimeout(function () {\n"
+        + "  console.log(JSON.stringify({calls: calls,\n"
+        + "    status: logLatest()}));\n"
+        + "}, 0);"
+    )
+    result = run_app_js(statements)
+    assert result["calls"] == ['[{"name": "Dublin"}]']
+    assert result["status"] == "Import failed: stop here"
+
+
+def test_handle_dropped_file_rejects_unsupported_extensions():
+    statements = (
+        js_page()
+        + "global.FileReader = function () {\n"
+        + "  this.readAsText = function () {\n"
+        + "    throw new Error('must not read an unsupported file'); };\n"
+        + "};\n"
+        + "handleDroppedFile({name: 'photo.png'});\n"
+        + "handleDroppedFile({name: 'noextension'});\n"
+        + "handleDroppedFile({});\n"
+        + "console.log(JSON.stringify({status: logLatest(),\n"
+        + "  lines: byId('log').childNodes.length}));"
+    )
+    result = run_app_js(statements)
+    assert result["status"] == (
+        "Unsupported file. Drop a .gpx route or .json locations file.")
+    # A file without a name is ignored without a log line.
+    assert result["lines"] == 2
+
+
+def test_handle_dropped_file_skips_while_busy():
+    statements = (
+        js_page()
+        + "global.FileReader = function () {\n"
+        + "  this.readAsText = function () {\n"
+        + "    throw new Error('must not read while busy'); };\n"
+        + "};\n"
+        + "state.busy = true;\n"
+        + "handleDroppedFile({name: 'route.gpx'});\n"
+        + "handleDroppedFile({name: 'locations.json'});\n"
+        + "console.log(JSON.stringify({status: logLatest()}));"
+    )
+    assert run_app_js(statements) == {
+        "status": "Wait for the current operation to finish."}
+
+
+def test_on_key_down_focuses_the_filter_and_search_fields():
+    statements = (
+        js_page()
+        + "const seen = [];\n"
+        + "['location-filter', 'search-input'].forEach(function (id) {\n"
+        + "  elements[id] = el({focus: function () {\n"
+        + "    seen.push('focus:' + id); },\n"
+        + "    select: function () { seen.push('select:' + id); }});\n"
+        + "});\n"
+        + "let prevented = 0;\n"
+        + "const event = function (extra) {\n"
+        + "  return Object.assign({preventDefault: function () {\n"
+        + "    prevented += 1; }}, extra);\n"
+        + "};\n"
+        + "onKeyDown(event({key: 'f', metaKey: true}));\n"
+        + "onKeyDown(event({key: 'k', ctrlKey: true}));\n"
+        + "onKeyDown(event({key: 'F', ctrlKey: true}));\n"
+        + "console.log(JSON.stringify({seen: seen, prevented: prevented}));"
+    )
+    result = run_app_js(statements)
+    assert result["seen"] == [
+        "focus:location-filter",
+        "select:location-filter",
+        "focus:search-input",
+        "select:search-input",
+        "focus:location-filter",
+        "select:location-filter",
+    ]
+    assert result["prevented"] == 3
+
+
+def test_on_key_down_space_toggles_pause_only_when_running_and_typing_free():
+    statements = (
+        js_page()
+        + "let toggles = 0;\n"
+        + "toggleMovementSimulationPause = function () { toggles += 1; };\n"
+        + "let prevented = 0;\n"
+        + "const event = function (extra) {\n"
+        + "  return Object.assign({key: ' ', code: 'Space',\n"
+        + "    preventDefault: function () { prevented += 1; }}, extra);\n"
+        + "};\n"
+        + "state.movementRunning = true;\n"
+        + "onKeyDown(event({target: {tagName: 'BODY'}}));\n"
+        + "onKeyDown(event({target: {tagName: 'INPUT'}}));\n"
+        + "onKeyDown(event({target: {tagName: 'BUTTON'}}));\n"
+        + "onKeyDown(event({target: {tagName: 'DIV',\n"
+        + "  isContentEditable: true}}));\n"
+        + "onKeyDown(event({target: {tagName: 'BODY'}, metaKey: true}));\n"
+        + "state.movementRunning = false;\n"
+        + "onKeyDown(event({target: {tagName: 'BODY'}}));\n"
+        + "console.log(JSON.stringify({toggles: toggles,\n"
+        + "  prevented: prevented}));"
+    )
+    assert run_app_js(statements) == {"toggles": 1, "prevented": 1}
+
+
+def test_on_key_down_escape_cancels_menu_edit_and_route_form():
+    statements = (
+        js_page()
+        + "const calls = [];\n"
+        + "closeRowMenu = function () { calls.push('menu'); };\n"
+        + "cancelEdit = function () { calls.push('edit'); };\n"
+        + "cancelRouteForm = function () { calls.push('route'); };\n"
+        + "let prevented = 0;\n"
+        + "onKeyDown({key: 'Escape', preventDefault: function () {\n"
+        + "  prevented += 1; }});\n"
+        + "console.log(JSON.stringify({calls: calls, prevented: prevented}));"
+    )
+    assert run_app_js(statements) == {
+        "calls": ["menu", "edit", "route"],
+        "prevented": 0,
+    }
+
+
+def test_phase_four_controls_are_wired_in_init():
+    js = read_app_js()
+    wiring = js[js.index("function init()"):]
+    assert "initMapSplitter();" in wiring
+    assert "initFileDrop();" in wiring
+    assert "document.addEventListener('keydown', onKeyDown)" in wiring
+    assert "document.addEventListener('keydown', function (event) {" not in js

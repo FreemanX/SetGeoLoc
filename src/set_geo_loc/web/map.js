@@ -304,6 +304,88 @@ function toggleMap() {
   }
 }
 
+// --- map/table splitter ------------------------------------------------
+
+// The map takes a share of the right panel's height and the locations
+// table fills the rest. The splitter above the locations header drags
+// that share between MAP_HEIGHT_MIN_PCT and MAP_HEIGHT_MAX_PCT; the
+// chosen value persists in localStorage.
+
+const MAP_HEIGHT_MIN_PCT = 20;
+const MAP_HEIGHT_MAX_PCT = 75;
+const MAP_HEIGHT_DEFAULT_PCT = 45;
+
+// The share of the panel currently in effect; the drag persists this on
+// mouseup and the keyboard steps it by 5.
+let mapHeightPct = MAP_HEIGHT_DEFAULT_PCT;
+let splitterDragging = false;
+
+// Non-numbers (including NaN and Infinity) are rejected, not clamped.
+function clampMapHeightPct(pct) {
+  if (typeof pct !== 'number' || !isFinite(pct)) return null;
+  return Math.min(MAP_HEIGHT_MAX_PCT, Math.max(MAP_HEIGHT_MIN_PCT, pct));
+}
+
+function applyMapHeightPct(pct) {
+  const clamped = clampMapHeightPct(pct);
+  if (clamped === null) return null;
+  mapHeightPct = clamped;
+  const panel = byId('map-panel');
+  if (panel) panel.style.flexBasis = clamped + '%';
+  const splitter = byId('map-splitter');
+  if (splitter) splitter.setAttribute('aria-valuenow', String(clamped));
+  if (map && map.invalidateSize) map.invalidateSize();
+  return clamped;
+}
+
+// The drag reads the pointer's position inside the table panel, which
+// spans the map and the table together: a point at 25% of its height is
+// a 25% map.
+
+function mapHeightPctFromPointer(clientY) {
+  const panel = document.querySelector('.table-panel');
+  if (!panel || typeof panel.getBoundingClientRect !== 'function') return null;
+  const rect = panel.getBoundingClientRect();
+  if (!rect || !rect.height) return null;
+  return ((clientY - rect.top) / rect.height) * 100;
+}
+
+function initMapSplitter() {
+  const splitter = byId('map-splitter');
+  if (!splitter || typeof splitter.addEventListener !== 'function') return;
+
+  splitter.addEventListener('mousedown', function (event) {
+    splitterDragging = true;
+    splitter.classList.add('dragging');
+    event.preventDefault();
+  });
+
+  document.addEventListener('mousemove', function (event) {
+    if (!splitterDragging) return;
+    const pct = mapHeightPctFromPointer(event.clientY);
+    if (pct !== null) applyMapHeightPct(pct);
+  });
+
+  document.addEventListener('mouseup', function () {
+    if (!splitterDragging) return;
+    splitterDragging = false;
+    splitter.classList.remove('dragging');
+    savePrefs({ mapHeightPct: mapHeightPct });
+    if (map && map.invalidateSize) map.invalidateSize();
+  });
+
+  // Arrow keys step the split so the handle is usable without a pointer.
+  splitter.addEventListener('keydown', function (event) {
+    let next = null;
+    if (event.key === 'ArrowUp') next = mapHeightPct - 5;
+    else if (event.key === 'ArrowDown') next = mapHeightPct + 5;
+    if (next === null) return;
+    event.preventDefault();
+    const applied = applyMapHeightPct(next);
+    if (applied !== null) savePrefs({ mapHeightPct: applied });
+  });
+}
+
 // --- device marker and trail -----------------------------------------
 
 // The "iPhone" marker: the position the app last set on the device

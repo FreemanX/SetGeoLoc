@@ -312,8 +312,48 @@ button.remove.armed {
 }
 
 .map-panel.collapsed {
-  flex-basis: auto;
+  flex-basis: auto !important;
   min-height: 0;
+}
+
+/* Collapsing the map hides the splitter too: there is nothing left to
+   resize, and the inline flex-basis of a previous drag must not fight
+   the collapsed state. */
+.map-panel.collapsed + .map-splitter {
+  display: none;
+}
+
+/* --- map/table splitter ------------------------------------------------ */
+
+/* A thin grab handle between the map and the locations table. Only the
+   centered pill is visible; the row around it is the drag target. */
+
+.map-splitter {
+  height: 8px;
+  cursor: row-resize;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.map-splitter::after {
+  content: '';
+  width: 48px;
+  height: 4px;
+  border-radius: 2px;
+  background: var(--panel-border);
+  transition: background 0.12s ease;
+}
+
+.map-splitter:hover::after,
+.map-splitter:focus::after,
+.map-splitter.dragging::after {
+  background: var(--accent);
+}
+
+.map-splitter:focus {
+  outline: none;
 }
 
 .map-header {
@@ -1008,4 +1048,35 @@ tr.location.editing {
 
 .hidden {
   display: none;
+}
+
+/* --- drag-and-drop file import overlay -------------------------------- */
+
+/* Full-window hint while a file is dragged over the app. pointer-events
+   stays none so the overlay never becomes a drag target itself: a
+   dragleave fired by the overlay would make the card flicker. */
+
+.drop-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(0, 0, 0, 0.45);
+  pointer-events: none;
+}
+
+.drop-overlay.hidden {
+  display: none;
+}
+
+.drop-overlay-card {
+  padding: 24px 32px;
+  border: 2px dashed var(--accent);
+  border-radius: 12px;
+  background: var(--panel);
+  color: var(--text);
+  font-size: 15px;
+  text-align: center;
 }

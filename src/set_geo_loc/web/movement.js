@@ -415,21 +415,7 @@ function onGpxFileChosen() {
   if (!file) return;
   const reader = new FileReader();
   reader.onload = function () {
-    runBusy(function () {
-      return call('import_gpx', String(reader.result)).then(
-        function (result) {
-          if (!result.ok) {
-            showGpxStatus('GPX import failed: ' + result.error);
-            return;
-          }
-          state.gpxPoints = result.data.points;
-          showGpxStatus('Imported ' + result.data.count +
-            ' points; the next run follows this route.');
-          previewGpxRoute(result.data.points);
-          byId('movement-clear-gpx').classList.remove('hidden');
-        }
-      );
-    });
+    importGpxText(String(reader.result), file.name);
   };
   reader.onerror = function () {
     showGpxStatus('GPX import failed: the file could not be read.');
@@ -437,6 +423,27 @@ function onGpxFileChosen() {
   reader.readAsText(file);
   // Clearing the field lets the same file be chosen again.
   input.value = '';
+}
+
+// The raw text path is shared by the file picker and drag-and-drop.
+
+function importGpxText(text, filename) {
+  runBusy(function () {
+    return call('import_gpx', String(text)).then(
+      function (result) {
+        if (!result.ok) {
+          showGpxStatus('GPX import failed: ' + result.error);
+          return;
+        }
+        state.gpxPoints = result.data.points;
+        const source = filename ? ' from ' + filename : '';
+        showGpxStatus('Imported ' + result.data.count + ' points' + source +
+          '; the next run follows this route.');
+        previewGpxRoute(result.data.points);
+        byId('movement-clear-gpx').classList.remove('hidden');
+      }
+    );
+  });
 }
 
 // Show the imported route on the map as soon as it lands, and offer to
