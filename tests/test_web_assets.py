@@ -391,7 +391,12 @@ def test_open_row_menu_lists_edit_and_remove():
         + "  open: rowMenu !== null}));\n"
     )
     result = run_app_js(statements)
-    assert result["items"] == ["Edit", "Remove"]
+    assert result["items"] == [
+        "Set as destination",
+        "Add as waypoint",
+        "Edit",
+        "Remove",
+    ]
     assert result["left"] == "8px" and result["top"] == "28px"
     assert result["open"] is True
 
@@ -3021,3 +3026,592 @@ def test_paging_scrolls_table_back_to_top_after_refresh():
     assert result["afterNext"] == 0
     assert result["afterPrev"] == 0
     assert result["afterPageSize"] == 0
+
+
+# --- Chunk 2B: saved routes, route building, waypoint editing ----------
+
+
+def test_index_has_saved_routes_controls():
+    html = (WEB_DIR / "index.html").read_text(encoding="utf-8")
+    assert (
+        'id="movement-reverse-route" type="button" class="hidden">'
+        'Reverse route</button>'
+    ) in html
+    assert (
+        'id="movement-save-route" type="button" disabled>Save route</button>'
+    ) in html
+    assert '<form id="route-name-form" class="hidden">' in html
+    assert 'id="route-name-input" type="text" placeholder="Route name"' in html
+    assert (
+        'id="route-name-submit" type="submit" class="primary">Save</button>'
+    ) in html
+    assert 'id="route-name-cancel" type="button">Cancel</button>' in html
+    assert (
+        '<label class="field-label" for="saved-route-select">'
+        'Saved routes</label>'
+    ) in html
+    assert '<select id="saved-route-select" disabled></select>' in html
+    assert 'id="saved-route-load" type="button" disabled>Load</button>' in html
+    assert (
+        'id="saved-route-rename" type="button" disabled>Rename</button>'
+    ) in html
+    assert (
+        'id="saved-route-delete" type="button" disabled>Delete</button>'
+    ) in html
+    # The route actions sit right after the add-waypoint / clear-route row.
+    assert html.index('id="movement-add-waypoint-button"') < html.index(
+        'id="movement-reverse-route"')
+    assert html.index('id="movement-reverse-route"') < html.index(
+        'id="saved-route-select"')
+
+
+def test_saved_routes_controls_are_wired_in_init():
+    js = read_app_js()
+    wiring = re.sub(r"\s+", " ", js[js.index("function init()"):])
+    assert (
+        "byId('movement-reverse-route').addEventListener('click', "
+        "onReverseRouteClick)" in wiring
+    )
+    assert (
+        "byId('movement-save-route').addEventListener('click', "
+        "onSaveRouteClick)" in wiring
+    )
+    assert (
+        "byId('route-name-form').addEventListener('submit', "
+        "onRouteNameSubmit)" in wiring
+    )
+    assert (
+        "byId('route-name-cancel').addEventListener('click', "
+        "cancelRouteForm)" in wiring
+    )
+    assert (
+        "byId('saved-route-select').addEventListener('change', "
+        "updateActionState)" in wiring
+    )
+    assert (
+        "byId('saved-route-load').addEventListener('click', "
+        "onLoadRouteClick)" in wiring
+    )
+    assert (
+        "byId('saved-route-rename').addEventListener('click', "
+        "onRenameRouteClick)" in wiring
+    )
+    assert (
+        "byId('saved-route-delete').addEventListener('click', "
+        "onDeleteRouteClick)" in wiring
+    )
+    # Startup loads the routes, and Escape cancels the inline form too.
+    assert "reloadRoutes();" in wiring
+    assert "cancelRouteForm();" in wiring
+
+
+def test_style_has_popup_action_rules():
+    css = (WEB_DIR / "style.css").read_text(encoding="utf-8")
+    assert ".popup-actions {" in css
+    assert ".popup-actions button {" in css
+
+
+# The saved-routes dropdown is built from state.routes; an empty store
+# shows a single disabled placeholder, and a reload keeps the chosen
+# route when it still exists.
+
+def test_reload_routes_renders_options_and_preserves_selection():
+    statements = (
+        js_page()
+        + "const select = el({value: ''});\n"
+        + "Object.defineProperty(select, 'textContent', {\n"
+        + "  get: function () { return ''; },\n"
+        + "  set: function () { select.childNodes.length = 0; }});\n"
+        + "select.appendChild = function (option) {\n"
+        + "  select.childNodes.push(option); };\n"
+        + "elements['saved-route-select'] = select;\n"
+        + "let routesResult = {ok: true, data: [\n"
+        + "  {id: 'r1', name: 'Loop', waypoints: [[1,2],[3,4],[5,6]]},\n"
+        + "  {id: 'r2', name: 'Line', waypoints: [[7,8],[9,10]]}]};\n"
+        + "window.pywebview = {api: {list_routes: function () {\n"
+        + "  return Promise.resolve(routesResult); }}};\n"
+        + "reloadRoutes();\n"
+        + "setTimeout(function () {\n"
+        + "  const loaded = {\n"
+        + "    count: state.routes.length,\n"
+        + "    options: select.childNodes.map(function (o) {\n"
+        + "      return o.textContent; }),\n"
+        + "    values: select.childNodes.map(function (o) { return o.value; }),\n"
+        + "    disabled: select.disabled, value: select.value};\n"
+        + "  select.value = 'r2';\n"
+        + "  reloadRoutes();\n"
+        + "  setTimeout(function () {\n"
+        + "    const kept = select.value;\n"
+        + "    routesResult = {ok: true, data: []};\n"
+        + "    reloadRoutes();\n"
+        + "    setTimeout(function () {\n"
+        + "      console.log(JSON.stringify({loaded: loaded, kept: kept,\n"
+        + "        emptyOptions: select.childNodes.map(function (o) {\n"
+        + "          return o.textContent; }),\n"
+        + "        emptyValues: select.childNodes.map(function (o) {\n"
+        + "          return o.value; }),\n"
+        + "        emptyDisabled: select.disabled}));\n"
+        + "    }, 0);\n"
+        + "  }, 0);\n"
+        + "}, 0);"
+    )
+    result = run_app_js(statements)
+    assert result["loaded"] == {
+        "count": 2,
+        "options": ["Loop (3 pts)", "Line (2 pts)"],
+        "values": ["r1", "r2"],
+        "disabled": False,
+        "value": "r1",
+    }
+    assert result["kept"] == "r2"
+    assert result["emptyOptions"] == ["No saved routes"]
+    assert result["emptyValues"] == [""]
+    assert result["emptyDisabled"] is True
+
+
+def test_reload_routes_without_the_api_is_a_noop():
+    statements = (
+        js_page()
+        + "state.routes = [];\n"
+        + "reloadRoutes().then(function () {\n"
+        + "  console.log(JSON.stringify({routes: state.routes}));\n"
+        + "});"
+    )
+    result = run_app_js(statements)
+    assert result["routes"] == []
+
+
+def test_route_action_buttons_follow_points_and_selection():
+    statements = (
+        js_page()
+        + "const saveBtn = el({id: 'movement-save-route'});\n"
+        + "const loadBtn = el({id: 'saved-route-load'});\n"
+        + "const renameBtn = el({id: 'saved-route-rename'});\n"
+        + "const deleteBtn = el({id: 'saved-route-delete'});\n"
+        + "const select = el({value: ''});\n"
+        + "elements['saved-route-select'] = select;\n"
+        + "document.querySelectorAll = function () {\n"
+        + "  return [saveBtn, loadBtn, renameBtn, deleteBtn]; };\n"
+        + "state.runWaypoints = [];\n"
+        + "state.gpxPoints = null;\n"
+        + "updateActionState();\n"
+        + "const empty = {save: saveBtn.disabled, load: loadBtn.disabled};\n"
+        + "state.runWaypoints = [{latitude: 1, longitude: 2}];\n"
+        + "updateActionState();\n"
+        + "const withWaypoint = saveBtn.disabled;\n"
+        + "state.runWaypoints = [];\n"
+        + "state.gpxPoints = [[1, 2], [3, 4]];\n"
+        + "updateActionState();\n"
+        + "const withGpx = saveBtn.disabled;\n"
+        + "select.value = 'r1';\n"
+        + "state.gpxPoints = null;\n"
+        + "updateActionState();\n"
+        + "const selected = {load: loadBtn.disabled,\n"
+        + "  rename: renameBtn.disabled, delete: deleteBtn.disabled};\n"
+        + "state.busy = true;\n"
+        + "updateActionState();\n"
+        + "const busy = {save: saveBtn.disabled, load: loadBtn.disabled};\n"
+        + "console.log(JSON.stringify({empty: empty,\n"
+        + "  withWaypoint: withWaypoint, withGpx: withGpx,\n"
+        + "  selected: selected, busy: busy}));"
+    )
+    result = run_app_js(statements)
+    assert result["empty"] == {"save": True, "load": True}
+    assert result["withWaypoint"] is False
+    assert result["withGpx"] is False
+    assert result["selected"] == {
+        "load": False, "rename": False, "delete": False}
+    assert result["busy"] == {"save": True, "load": True}
+
+
+def test_save_route_uses_waypoints_then_gpx():
+    statements = (
+        js_page("'route-name-form': el({classList: classListSpy()}),\n"
+                "  'route-name-input': el()")
+        + MAP_FIXTURES
+        + "const select = el({value: ''});\n"
+        + "select.appendChild = function () {};\n"
+        + "elements['saved-route-select'] = select;\n"
+        + "const calls = [];\n"
+        + "window.pywebview = {api: {\n"
+        + "  add_route: function (name, points) {\n"
+        + "    calls.push([name, points]);\n"
+        + "    return Promise.resolve({ok: true,\n"
+        + "      data: {id: 'new-' + calls.length}});\n"
+        + "  },\n"
+        + "  list_routes: function () {\n"
+        + "    return Promise.resolve({ok: true, data: [\n"
+        + "      {id: 'new-1', name: 'Waypoint run',\n"
+        + "        waypoints: [[1,2],[3,4]]},\n"
+        + "      {id: 'new-2', name: 'GPX run',\n"
+        + "        waypoints: [[5,6],[7,8]]}]});\n"
+        + "  }}};\n"
+        + "state.runWaypoints = [{latitude: 1, longitude: 2},\n"
+        + "  {latitude: 3, longitude: 4}];\n"
+        + "onSaveRouteClick();\n"
+        + "const opened = routeFormMode;\n"
+        + "byId('route-name-input').value = 'Waypoint run';\n"
+        + "onRouteNameSubmit({preventDefault: function () {}});\n"
+        + "setTimeout(function () {\n"
+        + "  const first = {calls: calls.slice(), mode: routeFormMode,\n"
+        + "    hidden: byId('route-name-form').classList.contains('hidden'),\n"
+        + "    value: select.value, status: logLatest()};\n"
+        + "  state.runWaypoints = [];\n"
+        + "  state.gpxPoints = [[5, 6], [7, 8]];\n"
+        + "  onSaveRouteClick();\n"
+        + "  byId('route-name-input').value = 'GPX run';\n"
+        + "  onRouteNameSubmit({preventDefault: function () {}});\n"
+        + "  setTimeout(function () {\n"
+        + "    console.log(JSON.stringify({opened: opened, first: first,\n"
+        + "      calls: calls}));\n"
+        + "  }, 0);\n"
+        + "}, 0);"
+    )
+    result = run_app_js(statements)
+    assert result["opened"] == "save"
+    first = result["first"]
+    assert first["calls"] == [["Waypoint run", [[1, 2], [3, 4]]]]
+    assert first["mode"] is None
+    assert first["hidden"] is True
+    assert first["value"] == "new-1"
+    assert first["status"] == 'Saved route "Waypoint run".'
+    assert result["calls"] == [
+        ["Waypoint run", [[1, 2], [3, 4]]],
+        ["GPX run", [[5, 6], [7, 8]]],
+    ]
+
+
+def test_rename_route_keeps_the_stored_waypoints():
+    statements = (
+        js_page("'route-name-form': el({classList: classListSpy()}),\n"
+                "  'route-name-input': el()")
+        + MAP_FIXTURES
+        + "const select = el({value: 'r1'});\n"
+        + "select.appendChild = function () {};\n"
+        + "elements['saved-route-select'] = select;\n"
+        + "state.routes = [{id: 'r1', name: 'Old', waypoints: [[1, 2]]}];\n"
+        + "const calls = [];\n"
+        + "window.pywebview = {api: {\n"
+        + "  update_route: function (id, name) {\n"
+        + "    calls.push(Array.prototype.slice.call(arguments));\n"
+        + "    return Promise.resolve({ok: true, data: {id: id, name: name}});\n"
+        + "  },\n"
+        + "  list_routes: function () {\n"
+        + "    return Promise.resolve({ok: true, data: [\n"
+        + "      {id: 'r1', name: 'New', waypoints: [[1, 2]]}]});\n"
+        + "  }}};\n"
+        + "onRenameRouteClick();\n"
+        + "const prefilled = byId('route-name-input').value;\n"
+        + "byId('route-name-input').value = 'New';\n"
+        + "onRouteNameSubmit({preventDefault: function () {}});\n"
+        + "setTimeout(function () {\n"
+        + "  console.log(JSON.stringify({prefilled: prefilled,\n"
+        + "    args: calls[0], mode: routeFormMode, status: logLatest(),\n"
+        + "    value: select.value}));\n"
+        + "}, 0);"
+    )
+    result = run_app_js(statements)
+    assert result["prefilled"] == "Old"
+    # No third argument: the stored waypoints stay untouched.
+    assert result["args"] == ["r1", "New"]
+    assert result["mode"] is None
+    assert result["status"] == 'Renamed route to "New".'
+    assert result["value"] == "r1"
+
+
+def test_load_route_converts_points_and_fits_the_map():
+    statements = (
+        js_page()
+        + MAP_FIXTURES
+        + "const select = el({value: 'r1'});\n"
+        + "elements['saved-route-select'] = select;\n"
+        + "state.routes = [{id: 'r1', name: 'Loop',\n"
+        + "  waypoints: [[1, 2], [3, 4]]}];\n"
+        + "state.gpxPoints = [[9, 9], [8, 8]];\n"
+        + "onLoadRouteClick();\n"
+        + "console.log(JSON.stringify({\n"
+        + "  waypoints: state.runWaypoints,\n"
+        + "  gpx: state.gpxPoints,\n"
+        + "  fitted: fitted,\n"
+        + "  status: logLatest()}));"
+    )
+    result = run_app_js(statements)
+    assert result["waypoints"] == [
+        {"latitude": 1, "longitude": 2},
+        {"latitude": 3, "longitude": 4},
+    ]
+    assert result["gpx"] is None
+    assert result["fitted"] == [[[1, 2], [3, 4]]]
+    assert result["status"] == 'Loaded route "Loop".'
+
+
+def test_delete_route_needs_two_step_confirmation():
+    statements = (
+        js_page("'saved-route-delete': el({textContent: 'Delete',\n"
+                "  isConnected: true, classList: classListSpy()})")
+        + MAP_FIXTURES
+        + "const select = el({value: 'r1'});\n"
+        + "select.appendChild = function () {};\n"
+        + "elements['saved-route-select'] = select;\n"
+        + "state.routes = [{id: 'r1', name: 'Loop', waypoints: [[1, 2]]}];\n"
+        + "const calls = [];\n"
+        + "window.pywebview = {api: {\n"
+        + "  remove_route: function (id) { calls.push(id);\n"
+        + "    return Promise.resolve({ok: true}); },\n"
+        + "  list_routes: function () {\n"
+        + "    return Promise.resolve({ok: true, data: []}); }}};\n"
+        + "const deleteBtn = byId('saved-route-delete');\n"
+        + "document.querySelectorAll = function (sel) {\n"
+        + "  return sel === 'button.armed' ? [deleteBtn] : []; };\n"
+        + "onDeleteRouteClick();\n"
+        + "const armed = {text: deleteBtn.textContent,\n"
+        + "  classed: deleteBtn.classList.contains('armed'),\n"
+        + "  flag: deleteBtn.dataset.armed};\n"
+        + "disarmAll();\n"
+        + "const disarmed = {text: deleteBtn.textContent,\n"
+        + "  classed: deleteBtn.classList.contains('armed')};\n"
+        + "onDeleteRouteClick();\n"
+        + "onDeleteRouteClick();\n"
+        + "setTimeout(function () {\n"
+        + "  console.log(JSON.stringify({armed: armed, disarmed: disarmed,\n"
+        + "    calls: calls, status: logLatest()}));\n"
+        + "}, 0);"
+    )
+    result = run_app_js(statements)
+    assert result["armed"] == {
+        "text": "Confirm?", "classed": True, "flag": "true"}
+    assert result["disarmed"] == {"text": "Delete", "classed": False}
+    assert result["calls"] == ["r1"]
+    assert result["status"] == 'Deleted route "Loop".'
+
+
+def test_saved_location_actions_build_the_route():
+    statements = (
+        js_page()
+        + MAP_FIXTURES
+        + "state.gpxPoints = [[9, 9], [8, 8]];\n"
+        + "setDestinationPoint({name: 'Home', latitude: 35.1,\n"
+        + "  longitude: 139.1}, 'Home');\n"
+        + "const dest = {waypoints: state.runWaypoints,\n"
+        + "  gpx: state.gpxPoints, status: logLatest()};\n"
+        + "addWaypointPoint({name: 'Work', latitude: 35.2,\n"
+        + "  longitude: 139.2}, 'Work');\n"
+        + "const added = {waypoints: state.runWaypoints,\n"
+        + "  status: logLatest()};\n"
+        + "console.log(JSON.stringify({dest: dest, added: added}));"
+    )
+    result = run_app_js(statements)
+    assert result["dest"]["waypoints"] == [
+        {"latitude": 35.1, "longitude": 139.1}]
+    assert result["dest"]["gpx"] is None
+    assert result["dest"]["status"] == "Destination set to Home."
+    assert result["added"]["waypoints"] == [
+        {"latitude": 35.1, "longitude": 139.1},
+        {"latitude": 35.2, "longitude": 139.2},
+    ]
+    assert result["added"]["status"] == "Waypoint added: Work."
+
+
+def test_reverse_button_appears_with_two_points():
+    statements = (
+        js_page()
+        + MAP_FIXTURES
+        + "const reverseBtn = el({classList: classListSpy()});\n"
+        + "elements['movement-reverse-route'] = reverseBtn;\n"
+        + "setRunWaypoints([{latitude: 1, longitude: 2}]);\n"
+        + "const one = reverseBtn.classList.contains('hidden');\n"
+        + "setRunWaypoints([{latitude: 1, longitude: 2},\n"
+        + "  {latitude: 3, longitude: 4}]);\n"
+        + "const two = reverseBtn.classList.contains('hidden');\n"
+        + "state.runWaypoints = [];\n"
+        + "state.gpxPoints = [[5, 6], [7, 8]];\n"
+        + "previewGpxRoute(state.gpxPoints);\n"
+        + "const gpx = reverseBtn.classList.contains('hidden');\n"
+        + "console.log(JSON.stringify({one: one, two: two, gpx: gpx}));"
+    )
+    result = run_app_js(statements)
+    assert result == {"one": True, "two": False, "gpx": False}
+
+
+def test_reverse_route_flips_waypoints_and_gpx():
+    statements = (
+        js_page()
+        + MAP_FIXTURES
+        + "const pushed = [];\n"
+        + "window.pywebview = {api: {\n"
+        + "  set_movement_simulation_waypoints: function (wps) {\n"
+        + "    pushed.push(wps);\n"
+        + "    return Promise.resolve({ok: true, data: {running: true}});\n"
+        + "  }}};\n"
+        + "state.runWaypoints = [{latitude: 1, longitude: 2},\n"
+        + "  {latitude: 3, longitude: 4},\n"
+        + "  {latitude: 5, longitude: 6}];\n"
+        + "state.movementRunning = true;\n"
+        + "onReverseRouteClick();\n"
+        + "const waypoints = state.runWaypoints.slice();\n"
+        + "setTimeout(function () {\n"
+        + "  const pushedAfterReverse = pushed.slice();\n"
+        + "  state.movementRunning = false;\n"
+        + "  state.runWaypoints = [];\n"
+        + "  state.gpxPoints = [[1, 2], [3, 4]];\n"
+        + "  onReverseRouteClick();\n"
+        + "  const gpx = state.gpxPoints.slice();\n"
+        + "  setTimeout(function () {\n"
+        + "    console.log(JSON.stringify({waypoints: waypoints,\n"
+        + "      pushed: pushedAfterReverse, gpx: gpx,\n"
+        + "      status: logLatest()}));\n"
+        + "  }, 0);\n"
+        + "}, 0);"
+    )
+    result = run_app_js(statements)
+    assert result["waypoints"] == [
+        {"latitude": 5, "longitude": 6},
+        {"latitude": 3, "longitude": 4},
+        {"latitude": 1, "longitude": 2},
+    ]
+    assert result["pushed"] == [[[5, 6], [3, 4], [1, 2]]]
+    assert result["gpx"] == [[3, 4], [1, 2]]
+    assert result["status"] == "GPX route reversed."
+
+
+def test_marker_popup_offers_route_actions():
+    statements = (
+        js_page()
+        + CREATED_COLLECTOR
+        + "const popup = markerPopup({id: 'loc-1', name: 'Home',\n"
+        + "  latitude: 35.68, longitude: 139.76});\n"
+        + "const actions = popup.childNodes[2];\n"
+        + "console.log(JSON.stringify({\n"
+        + "  cls: actions.className,\n"
+        + "  buttons: actions.childNodes.map(function (b) {\n"
+        + "    return b.textContent; })}));"
+    )
+    result = run_app_js(statements)
+    assert result["cls"] == "popup-actions"
+    assert result["buttons"] == ["Set dest", "+ Waypoint"]
+
+
+def test_move_and_remove_run_waypoint_push_live():
+    statements = (
+        js_page()
+        + MAP_FIXTURES
+        + "const pushed = [];\n"
+        + "window.pywebview = {api: {\n"
+        + "  set_movement_simulation_waypoints: function (wps) {\n"
+        + "    pushed.push(wps);\n"
+        + "    return Promise.resolve({ok: true, data: {running: true}});\n"
+        + "  }}};\n"
+        + "state.runWaypoints = [{latitude: 1, longitude: 2},\n"
+        + "  {latitude: 3, longitude: 4},\n"
+        + "  {latitude: 5, longitude: 6}];\n"
+        + "state.movementRunning = true;\n"
+        + "moveRunWaypoint(1, 30, 40);\n"
+        + "setTimeout(function () {\n"
+        + "  const moved = state.runWaypoints.slice();\n"
+        + "  const afterMove = pushed.slice();\n"
+        + "  removeRunWaypoint(0);\n"
+        + "  setTimeout(function () {\n"
+        + "    const removed = state.runWaypoints.slice();\n"
+        + "    const afterRemove = pushed.slice();\n"
+        + "    state.movementRunning = false;\n"
+        + "    moveRunWaypoint(0, 1, 1);\n"
+        + "    const idle = state.runWaypoints.slice();\n"
+        + "    console.log(JSON.stringify({moved: moved,\n"
+        + "      afterMove: afterMove, removed: removed,\n"
+        + "      afterRemove: afterRemove, idle: idle,\n"
+        + "      pushed: pushed, status: logLatest()}));\n"
+        + "  }, 0);\n"
+        + "}, 0);"
+    )
+    result = run_app_js(statements)
+    assert result["moved"] == [
+        {"latitude": 1, "longitude": 2},
+        {"latitude": 30, "longitude": 40},
+        {"latitude": 5, "longitude": 6},
+    ]
+    assert result["afterMove"] == [[[1, 2], [30, 40], [5, 6]]]
+    assert result["removed"] == [
+        {"latitude": 30, "longitude": 40},
+        {"latitude": 5, "longitude": 6},
+    ]
+    assert result["afterRemove"] == [
+        [[1, 2], [30, 40], [5, 6]],
+        [[30, 40], [5, 6]],
+    ]
+    # An idle edit changes the route without a backend push.
+    assert result["idle"] == [
+        {"latitude": 1, "longitude": 1},
+        {"latitude": 5, "longitude": 6},
+    ]
+    assert len(result["pushed"]) == 2
+    assert result["status"] == "Waypoint removed."
+
+
+def test_waypoint_markers_are_draggable_and_click_to_remove():
+    statements = (
+        js_page()
+        + MAP_FIXTURES
+        + "const made = [];\n"
+        + "L.marker = function (latlng, opts) {\n"
+        + "  const marker = {latlng: latlng, opts: opts, handlers: {},\n"
+        + "    on: function (name, fn) { marker.handlers[name] = fn; },\n"
+        + "    getLatLng: function () { return {lat: 9, lng: 8}; },\n"
+        + "    addTo: function () { return marker; }};\n"
+        + "  made.push(marker);\n"
+        + "  return marker;\n"
+        + "};\n"
+        + "L.divIcon = function (opts) { return opts; };\n"
+        + "state.runWaypoints = [{latitude: 1, longitude: 2},\n"
+        + "  {latitude: 3, longitude: 4}];\n"
+        + "renderWaypointMarkers();\n"
+        + "const first = made[0];\n"
+        + "const second = made[1];\n"
+        + "const draggable = first.opts.draggable;\n"
+        + "const title = first.opts.title;\n"
+        + "const wired = typeof first.handlers.dragend === 'function' &&\n"
+        + "  typeof first.handlers.click === 'function';\n"
+        + "first.handlers.dragend();\n"
+        + "const afterDrag = state.runWaypoints.slice();\n"
+        + "second.handlers.click({});\n"
+        + "const afterClick = state.runWaypoints.slice();\n"
+        + "console.log(JSON.stringify({draggable: draggable, title: title,\n"
+        + "  wired: wired, afterDrag: afterDrag, afterClick: afterClick}));"
+    )
+    result = run_app_js(statements)
+    assert result["draggable"] is True
+    assert result["title"] == "Drag to move, click to remove"
+    assert result["wired"] is True
+    assert result["afterDrag"] == [
+        {"latitude": 9, "longitude": 8},
+        {"latitude": 3, "longitude": 4},
+    ]
+    assert result["afterClick"] == [{"latitude": 9, "longitude": 8}]
+
+
+def test_store_change_reloads_routes():
+    statements = (
+        js_page()
+        + "const calls = [];\n"
+        + "window.pywebview = {api: {\n"
+        + "  list_routes: function () { calls.push('routes');\n"
+        + "    return Promise.resolve({ok: true, data: []}); },\n"
+        + "  list_locations: function () { calls.push('locations');\n"
+        + "    return Promise.resolve({ok: true, data: []}); },\n"
+        + "  store_change_token: function () {\n"
+        + "    return Promise.resolve({ok: true, data: 'tok-2'}); }}};\n"
+        + "state.busy = false;\n"
+        + "window.__onBackendEvent('locations_changed', {});\n"
+        + "setTimeout(function () {\n"
+        + "  const eventCalls = calls.slice();\n"
+        + "  calls.length = 0;\n"
+        + "  storeToken = 'tok-1';\n"
+        + "  watchStoreChanges();\n"
+        + "  setTimeout(function () {\n"
+        + "    console.log(JSON.stringify({eventCalls: eventCalls,\n"
+        + "      watchCalls: calls}));\n"
+        + "  }, 0);\n"
+        + "}, 0);"
+    )
+    result = run_app_js(statements)
+    assert result["eventCalls"] == ["locations", "routes"]
+    assert result["watchCalls"] == ["locations", "routes"]

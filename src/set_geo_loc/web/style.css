@@ -679,6 +679,19 @@ tr.location.current {
   white-space: nowrap;
 }
 
+/* Route actions inside a map popup: two compact buttons under the
+   pin's name and coordinates. */
+.popup-actions {
+  display: flex;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.popup-actions button {
+  padding: 3px 8px;
+  font-size: 11px;
+}
+
 tr.location.editing {
   background: var(--row-hover);
 }

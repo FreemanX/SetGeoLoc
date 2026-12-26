@@ -45,6 +45,10 @@ const state = {
   // Points imported from a GPX file ([lat, lon] pairs, or null); when
   // set, the next run follows this route instead of planned roads.
   gpxPoints: null,
+  // Saved routes from the store, newest first: {id, name, waypoints
+  // ([[lat, lon], ...]), created_at}. The panel offers them to load,
+  // rename or delete.
+  routes: [],
 };
 
 // View preferences (sort, map state, tile layer, last speed) persist in
@@ -160,9 +164,33 @@ function updateActionState() {
       disabled = disabled || (state.totalLocations === 0 &&
         state.locations.length === 0);
     }
+    if (btn.id === 'movement-save-route') {
+      // There is nothing to name until a route exists: either planned
+      // waypoints or an imported GPX track.
+      disabled = disabled || !routePointsAvailable();
+    }
+    if (btn.id === 'saved-route-load' || btn.id === 'saved-route-rename' ||
+        btn.id === 'saved-route-delete') {
+      disabled = disabled || !selectedRouteId();
+    }
     btn.disabled = disabled;
   });
   renderPager();
+}
+
+// True while there is a route to save: planned waypoints, or an
+// imported GPX track. Shared by updateActionState and the save handler.
+function routePointsAvailable() {
+  return state.runWaypoints.length > 0 ||
+    Boolean(state.gpxPoints && state.gpxPoints.length > 0);
+}
+
+// The id chosen in the saved-routes dropdown, or '' when none is. The
+// select itself lives in the movement panel and is managed by
+// renderSavedRoutes.
+function selectedRouteId() {
+  const select = byId('saved-route-select');
+  return select && select.value ? String(select.value) : '';
 }
 
 // Runs one backend operation with the busy state held for its whole

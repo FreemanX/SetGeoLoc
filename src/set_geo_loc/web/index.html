@@ -99,6 +99,26 @@
               <button id="movement-add-waypoint-button" type="button" class="hidden">Add waypoint</button>
               <button id="movement-clear-dest-button" type="button" class="hidden">Clear route</button>
             </div>
+            <div class="form-row form-row-pair">
+              <button id="movement-reverse-route" type="button" class="hidden">Reverse route</button>
+              <button id="movement-save-route" type="button" disabled>Save route</button>
+            </div>
+            <form id="route-name-form" class="hidden">
+              <div class="form-row">
+                <input id="route-name-input" type="text" placeholder="Route name" autocomplete="off">
+              </div>
+              <div class="form-row form-row-pair">
+                <button id="route-name-submit" type="submit" class="primary">Save</button>
+                <button id="route-name-cancel" type="button">Cancel</button>
+              </div>
+            </form>
+            <label class="field-label" for="saved-route-select">Saved routes</label>
+            <select id="saved-route-select" disabled></select>
+            <div class="form-row form-row-pair">
+              <button id="saved-route-load" type="button" disabled>Load</button>
+              <button id="saved-route-rename" type="button" disabled>Rename</button>
+              <button id="saved-route-delete" type="button" disabled>Delete</button>
+            </div>
           </div>
         </details>
         <p id="movement-dest" class="hint">No destination: free roam.</p>

@@ -51,6 +51,37 @@ function onAddWaypointClick() {
   pushRunWaypoints('Waypoint added to the route.', 'success');
 }
 
+// Build the route straight from a saved location: the row menu and the
+// map popup both offer these two actions, so a route can be assembled
+// without pinning points first.
+
+function setDestinationPoint(point, label) {
+  if (!point) return;
+  resetGpxState();
+  setRunWaypoints([{latitude: point.latitude, longitude: point.longitude}]);
+  reportRouteChange('Destination set to ' + (label || 'the point') + '.');
+}
+
+function addWaypointPoint(point, label) {
+  if (!point) return;
+  setRunWaypoints(state.runWaypoints.concat([
+    {latitude: point.latitude, longitude: point.longitude},
+  ]));
+  reportRouteChange('Waypoint added: ' + (label || 'the point') + '.');
+}
+
+// A route change reaches an active run through the backend; otherwise
+// it is just a log line. Keeps the live push and the status message in
+// one place, so the two never fire together.
+
+function reportRouteChange(message) {
+  if (state.movementRunning) {
+    pushRunWaypoints(message, 'success');
+  } else {
+    setStatus(message, 'info');
+  }
+}
+
 // Drop the whole route; the run wanders again.
 
 function clearRunRoute() {
@@ -62,6 +93,30 @@ function setRunWaypoints(points) {
   state.runWaypoints = points.slice();
   renderRunRoute();
   updateActionState();
+}
+
+// Waypoint markers are draggable and clickable: a drag moves one point
+// of the route, a click removes it. Both go through setRunWaypoints, so
+// the map, the hint and the backend all stay in step.
+
+function moveRunWaypoint(index, latitude, longitude) {
+  if (index < 0 || index >= state.runWaypoints.length) return;
+  const next = state.runWaypoints.slice();
+  next[index] = {latitude: latitude, longitude: longitude};
+  setRunWaypoints(next);
+  if (state.movementRunning) {
+    pushRunWaypoints('Waypoint moved.', 'info');
+  }
+}
+
+function removeRunWaypoint(index) {
+  if (index < 0 || index >= state.runWaypoints.length) return;
+  const next = state.runWaypoints.slice();
+  next.splice(index, 1);
+  setRunWaypoints(next);
+  if (state.movementRunning) {
+    pushRunWaypoints('Waypoint removed.', 'info');
+  }
 }
 
 // Send the route to an active run, so the device follows it from here
@@ -97,7 +152,21 @@ function renderRunRoute() {
     : 'Use pinned point as destination';
   byId('movement-add-waypoint-button').classList.toggle('hidden', count === 0);
   byId('movement-clear-dest-button').classList.toggle('hidden', count === 0);
+  updateReverseRouteVisibility();
   renderWaypointMarkers();
+}
+
+// The reverse button appears once a route has two or more points: a
+// single point has no direction to reverse. Shared by the route render
+// and the GPX preview/clear helpers, because either can change the
+// answer.
+
+function updateReverseRouteVisibility() {
+  const button = byId('movement-reverse-route');
+  if (!button || !button.classList) return;
+  const reversible = state.runWaypoints.length >= 2 ||
+    Boolean(state.gpxPoints && state.gpxPoints.length >= 2);
+  button.classList.toggle('hidden', !reversible);
 }
 
 function routeHint() {
@@ -375,20 +444,31 @@ function onGpxFileChosen() {
 
 function previewGpxRoute(points) {
   updatePlannedRoute({ planned_path: points });
-  if (!map || typeof map.fitBounds !== 'function' || isMapCollapsed()) return;
-  map.fitBounds(L.latLngBounds(points), { padding: [30, 30] });
+  updateReverseRouteVisibility();
+  updateActionState();
+  fitMapToPoints(points);
 }
 
-function clearGpxRoute() {
+// Drop the imported GPX route from the frontend: state, buttons and
+// preview. An active run is told separately, because only the backend
+// can replan it.
+
+function resetGpxState() {
   state.gpxPoints = null;
   byId('movement-clear-gpx').classList.add('hidden');
   const status = byId('movement-gpx-status');
-  status.textContent = '';
-  status.classList.add('hidden');
-  if (!state.movementRunning) {
-    clearPlannedRoute();
-    return;
+  if (status) {
+    status.textContent = '';
+    status.classList.add('hidden');
   }
+  clearPlannedRoute();
+  updateReverseRouteVisibility();
+  updateActionState();
+}
+
+function clearGpxRoute() {
+  resetGpxState();
+  if (!state.movementRunning) return;
   runBusy(function () {
     return call('clear_movement_simulation_gpx').then(function (result) {
       if (!result.ok) {
@@ -421,6 +501,249 @@ function onExportGpxClick() {
         return;
       }
       showGpxStatus('Trail saved: ' + result.data.path);
+    });
+  });
+}
+
+// --- saved routes -----------------------------------------------------
+
+// The saved-routes panel: a dropdown of named routes plus load, rename
+// and delete. Routes live in the same store as locations, so a reload
+// follows any store change. Names are typed inline, never through a
+// native dialog (pywebview/WKWebView suppress those).
+
+let routeFormMode = null;   // 'save' while naming, 'rename' while editing
+let editingRouteId = null;  // the route being renamed, or null
+
+function reloadRoutes() {
+  if (!window.pywebview || !window.pywebview.api ||
+      typeof window.pywebview.api.list_routes !== 'function') {
+    return Promise.resolve();
+  }
+  return call('list_routes').then(function (result) {
+    if (!result.ok) {
+      setStatus('Could not load routes: ' + result.error, 'error');
+      return;
+    }
+    state.routes = result.data || [];
+    renderSavedRoutes();
+    updateActionState();
+  });
+}
+
+function renderSavedRoutes() {
+  const select = byId('saved-route-select');
+  const previous = select.value;
+  select.textContent = '';
+  if (!state.routes.length) {
+    const option = document.createElement('option');
+    option.value = '';
+    option.textContent = 'No saved routes';
+    select.appendChild(option);
+    select.disabled = true;
+    return;
+  }
+  state.routes.forEach(function (route) {
+    const option = document.createElement('option');
+    option.value = route.id;
+    option.textContent = route.name + ' (' + route.waypoints.length + ' pts)';
+    select.appendChild(option);
+  });
+  select.disabled = false;
+  // Keep the chosen route across a reload when it still exists;
+  // otherwise fall back to the first one.
+  const stillThere = state.routes.some(function (route) {
+    return route.id === previous;
+  });
+  select.value = stillThere ? previous : state.routes[0].id;
+}
+
+function selectedRoute() {
+  const id = selectedRouteId();
+  if (!id) return null;
+  return state.routes.find(function (route) {
+    return route.id === id;
+  }) || null;
+}
+
+// Select a route by id after a reload; the dropdown is the single
+// source of truth for load, rename and delete.
+
+function selectRoute(routeId) {
+  if (!routeId) return;
+  byId('saved-route-select').value = routeId;
+  updateActionState();
+}
+
+function onReverseRouteClick() {
+  if (state.runWaypoints.length >= 2) {
+    setRunWaypoints(state.runWaypoints.slice().reverse());
+    reportRouteChange('Route reversed.');
+    return;
+  }
+  if (state.gpxPoints && state.gpxPoints.length >= 2) {
+    state.gpxPoints = state.gpxPoints.slice().reverse();
+    previewGpxRoute(state.gpxPoints);
+    setStatus('GPX route reversed.', 'info');
+  }
+}
+
+// --- save and rename inline form -------------------------------------
+
+function onSaveRouteClick() {
+  if (!routePointsAvailable()) {
+    setStatus('Plan a route first.', 'error');
+    return;
+  }
+  openRouteForm('save', null);
+}
+
+function onRenameRouteClick() {
+  const route = selectedRoute();
+  if (!route) return;
+  openRouteForm('rename', route.id);
+}
+
+function openRouteForm(mode, routeId) {
+  routeFormMode = mode;
+  editingRouteId = routeId;
+  const input = byId('route-name-input');
+  const route = mode === 'rename' ? selectedRoute() : null;
+  input.value = route ? route.name : '';
+  byId('route-name-form').classList.remove('hidden');
+  if (typeof input.focus === 'function') input.focus();
+}
+
+function cancelRouteForm() {
+  routeFormMode = null;
+  editingRouteId = null;
+  const form = byId('route-name-form');
+  if (form) form.classList.add('hidden');
+  const input = byId('route-name-input');
+  if (input) input.value = '';
+}
+
+function onRouteNameSubmit(event) {
+  if (event && typeof event.preventDefault === 'function') {
+    event.preventDefault();
+  }
+  const name = byId('route-name-input').value.trim();
+  if (!name) {
+    setStatus('Enter a route name.', 'error');
+    return;
+  }
+  if (routeFormMode === 'rename' && editingRouteId) {
+    renameRoute(editingRouteId, name);
+    return;
+  }
+  saveRoute(name);
+}
+
+// Save the planned waypoints, or the imported GPX track when no
+// waypoints were planned: either can become a named route.
+
+function saveRoute(name) {
+  const points = state.runWaypoints.length
+    ? waypointPairs()
+    : (state.gpxPoints || []).slice();
+  runBusy(function () {
+    return call('add_route', name, points).then(function (result) {
+      if (!result.ok) {
+        setStatus(result.error, 'error');
+        return;
+      }
+      const savedId = result.data && result.data.id;
+      cancelRouteForm();
+      setStatus('Saved route "' + name + '".', 'success');
+      return reloadRoutes().then(function () {
+        selectRoute(savedId);
+      });
+    });
+  });
+}
+
+function renameRoute(routeId, name) {
+  runBusy(function () {
+    // No waypoints argument: the stored points stay as they are.
+    return call('update_route', routeId, name).then(function (result) {
+      if (!result.ok) {
+        setStatus(result.error, 'error');
+        return;
+      }
+      cancelRouteForm();
+      setStatus('Renamed route to "' + name + '".', 'success');
+      return reloadRoutes().then(function () {
+        selectRoute(routeId);
+      });
+    });
+  });
+}
+
+// --- load and delete --------------------------------------------------
+
+function onLoadRouteClick() {
+  const route = selectedRoute();
+  if (!route) return;
+  resetGpxState();
+  const points = route.waypoints.map(function (pair) {
+    return {latitude: pair[0], longitude: pair[1]};
+  });
+  setRunWaypoints(points);
+  const message = 'Loaded route "' + route.name + '".';
+  if (state.movementRunning) {
+    pushRunWaypoints(message, 'success');
+  } else {
+    setStatus(message, 'success');
+  }
+  fitMapToPoints(route.waypoints);
+}
+
+// Zoom the map to a route's points; a collapsed map skips the fit, as
+// it does for every other map view change. Shared by the GPX preview
+// and a loaded route.
+
+function fitMapToPoints(pairs) {
+  if (!map || typeof map.fitBounds !== 'function') return;
+  if (typeof isMapCollapsed === 'function' && isMapCollapsed()) return;
+  if (typeof L === 'undefined' || typeof L.latLngBounds !== 'function') return;
+  const options = pairs.length === 1
+    ? { padding: [30, 30], maxZoom: 14 }
+    : { padding: [30, 30] };
+  map.fitBounds(L.latLngBounds(pairs), options);
+}
+
+// Delete keeps its two-step confirmation inside the button: the first
+// click arms it for four seconds, the second one deletes. A click
+// anywhere else disarms it through disarmAll().
+
+function onDeleteRouteClick() {
+  const button = byId('saved-route-delete');
+  const route = selectedRoute();
+  if (!route || !button) return;
+  if (button.dataset.armed === 'true') {
+    clearTimeout(Number(button.dataset.timer));
+    disarm(button);
+    deleteRoute(route);
+    return;
+  }
+  button.dataset.armed = 'true';
+  button.dataset.label = button.textContent;
+  button.textContent = 'Confirm?';
+  button.classList.add('armed');
+  button.dataset.timer = String(setTimeout(function () {
+    disarm(button);
+  }, 4000));
+}
+
+function deleteRoute(route) {
+  runBusy(function () {
+    return call('remove_route', route.id).then(function (result) {
+      if (!result.ok) {
+        setStatus(result.error, 'error');
+        return;
+      }
+      setStatus('Deleted route "' + route.name + '".', 'success');
+      return reloadRoutes();
     });
   });
 }
@@ -511,6 +834,7 @@ window.__onBackendEvent = function (name, payload) {
   } else if (name === 'locations_changed') {
     if (!state.busy && state.editingId === null && rowMenu === null) {
       reloadLocations();
+      reloadRoutes();
     }
   }
 };

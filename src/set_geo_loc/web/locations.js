@@ -283,6 +283,26 @@ function openRowMenu(anchor, location) {
   menu.style.top = rect.bottom + 4 + 'px';
   menu.anchor = anchor;
 
+  // Turn the saved location into a route without pinning it first:
+  // destination replaces the route, waypoint appends to it.
+  const destItem = document.createElement('button');
+  destItem.type = 'button';
+  destItem.textContent = 'Set as destination';
+  destItem.addEventListener('click', function () {
+    closeRowMenu();
+    setDestinationPoint(location, location.name);
+  });
+  menu.appendChild(destItem);
+
+  const waypointItem = document.createElement('button');
+  waypointItem.type = 'button';
+  waypointItem.textContent = 'Add as waypoint';
+  waypointItem.addEventListener('click', function () {
+    closeRowMenu();
+    addWaypointPoint(location, location.name);
+  });
+  menu.appendChild(waypointItem);
+
   const editItem = document.createElement('button');
   editItem.type = 'button';
   editItem.textContent = 'Edit';

@@ -56,7 +56,10 @@ function syncDeviceSelection() {
 function onAnyClick(event) {
   const target = event.target;
   if (!target || !target.closest) return;
-  if (!target.closest('button.remove')) {
+  // The row menu's Remove and the saved-routes Delete arm on the first
+  // click; a click anywhere else disarms them.
+  if (!target.closest('button.remove') &&
+      !target.closest('#saved-route-delete')) {
     disarmAll();
   }
   if (rowMenu && !target.closest('.row-menu') &&
@@ -140,6 +143,15 @@ function init() {
   byId('movement-add-waypoint-button').addEventListener('click',
     onAddWaypointClick);
   byId('movement-clear-dest-button').addEventListener('click', clearRunRoute);
+  byId('movement-reverse-route').addEventListener('click',
+    onReverseRouteClick);
+  byId('movement-save-route').addEventListener('click', onSaveRouteClick);
+  byId('route-name-form').addEventListener('submit', onRouteNameSubmit);
+  byId('route-name-cancel').addEventListener('click', cancelRouteForm);
+  byId('saved-route-select').addEventListener('change', updateActionState);
+  byId('saved-route-load').addEventListener('click', onLoadRouteClick);
+  byId('saved-route-rename').addEventListener('click', onRenameRouteClick);
+  byId('saved-route-delete').addEventListener('click', onDeleteRouteClick);
   byId('movement-clear-gpx').addEventListener('click', clearGpxRoute);
   byId('movement-start-button').addEventListener('click', startMovementSimulation);
   byId('movement-pause-button').addEventListener('click', toggleMovementSimulationPause);
@@ -166,6 +178,7 @@ function init() {
     if (event.key === 'Escape') {
       closeRowMenu();
       cancelEdit();
+      cancelRouteForm();
     }
   });
   updateActionState();
@@ -178,6 +191,7 @@ function init() {
   // map should be usable right away. refreshDevicePosition still needs
   // the scan's selected device, so it stays chained after it.
   reloadLocations();
+  reloadRoutes();
   scanDevices().then(refreshDevicePosition);
 }
 
@@ -205,6 +219,7 @@ function watchStoreChanges() {
     }
     if (storeToken !== null && result.data !== storeToken) {
       reloadLocations();
+      reloadRoutes();
     }
     storeToken = result.data;
   });

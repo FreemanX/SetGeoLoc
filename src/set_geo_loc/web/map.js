@@ -130,6 +130,25 @@ function markerPopup(location) {
     fmtCoord(location.longitude);
   popup.appendChild(name);
   popup.appendChild(coords);
+  // Build a route straight from the popup: the same two actions the
+  // table's row menu offers, one click from the pin itself.
+  const actions = document.createElement('div');
+  actions.className = 'popup-actions';
+  const destButton = document.createElement('button');
+  destButton.type = 'button';
+  destButton.textContent = 'Set dest';
+  destButton.addEventListener('click', function () {
+    setDestinationPoint(location, location.name);
+  });
+  const waypointButton = document.createElement('button');
+  waypointButton.type = 'button';
+  waypointButton.textContent = '+ Waypoint';
+  waypointButton.addEventListener('click', function () {
+    addWaypointPoint(location, location.name);
+  });
+  actions.appendChild(destButton);
+  actions.appendChild(waypointButton);
+  popup.appendChild(actions);
   return popup;
 }
 
@@ -400,14 +419,34 @@ function renderWaypointMarkers() {
   if (!waypointLayer) return;
   waypointLayer.clearLayers();
   state.runWaypoints.forEach(function (point, index) {
-    waypointLayer.addLayer(L.marker([point.latitude, point.longitude], {
+    const marker = L.marker([point.latitude, point.longitude], {
+      draggable: true,
+      title: 'Drag to move, click to remove',
       icon: L.divIcon({
         className: 'map-marker waypoint',
         html: String(index + 1),
         iconSize: [18, 18],
         iconAnchor: [9, 9],
       }),
-    }));
+    });
+    // A drag moves the point, a click removes it. Minimal test stubs
+    // return a marker without on(), so guard before wiring.
+    if (marker && typeof marker.on === 'function') {
+      marker.on('dragend', function () {
+        const position = marker.getLatLng();
+        moveRunWaypoint(index, position.lat, position.lng);
+      });
+      marker.on('click', function (event) {
+        // Without this the click would also land on the map and pin a
+        // new point. Test stubs may not provide L.DomEvent.
+        if (typeof L !== 'undefined' && L.DomEvent &&
+            typeof L.DomEvent.stopPropagation === 'function' && event) {
+          L.DomEvent.stopPropagation(event);
+        }
+        removeRunWaypoint(index);
+      });
+    }
+    waypointLayer.addLayer(marker);
   });
   renderRoutePreview();
 }
