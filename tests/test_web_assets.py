@@ -3484,13 +3484,18 @@ def test_marker_popup_offers_route_actions():
         + CREATED_COLLECTOR
         + "const popup = markerPopup({id: 'loc-1', name: 'Home',\n"
         + "  latitude: 35.68, longitude: 139.76});\n"
-        + "const actions = popup.childNodes[2];\n"
+        + "const header = popup.childNodes[0];\n"
+        + "const actions = popup.childNodes[1];\n"
         + "console.log(JSON.stringify({\n"
+        + "  title: header.childNodes[0].textContent,\n"
+        + "  coords: header.childNodes[1].textContent,\n"
         + "  cls: actions.className,\n"
         + "  buttons: actions.childNodes.map(function (b) {\n"
         + "    return b.textContent; })}));"
     )
     result = run_app_js(statements)
+    assert result["title"] == "Home"
+    assert result["coords"] == "35.6800, 139.7600"
     assert result["cls"] == "popup-actions"
     assert result["buttons"] == ["Set dest", "+ Waypoint"]
 
@@ -5080,8 +5085,11 @@ def test_style_has_filter_toolbar_and_map_route_control_rules():
         ".map-route-control button.active {",
     ):
         assert rule in css, rule
-    # Action popups wrap instead of overflowing the map popup.
-    assert re.search(r"\.popup-actions \{[^}]*flex-wrap: wrap;", css)
+    # Action popups use a two-column grid instead of wrapping, so every
+    # button shares the same vertical edges.
+    assert re.search(r"\.popup-actions \{[^}]*display: grid;", css)
+    assert re.search(
+        r"\.popup-actions \{[^}]*grid-template-columns:", css)
 
 
 def test_render_tag_filter_bar_splits_favorites_into_the_toolbar():
@@ -5149,11 +5157,12 @@ def test_search_pin_popup_offers_pin_actions():
         + "const result = {name: 'Tokyo', latitude: 35.681234,\n"
         + "  longitude: 139.767123};\n"
         + "const popup = searchPinPopup(result);\n"
-        + "const actions = popup.childNodes[2];\n"
+        + "const header = popup.childNodes[0];\n"
+        + "const actions = popup.childNodes[1];\n"
         + "const buttons = actions.childNodes;\n"
         + "const withoutDevice = buttons[0].disabled;\n"
         + "state.selectedUdid = 'u';\n"
-        + "const withDevice = searchPinPopup(result).childNodes[2]"
+        + "const withDevice = searchPinPopup(result).childNodes[1]"
         ".childNodes[0].disabled;\n"
         + "buttons[0].handlers.click();\n"
         + "buttons[1].handlers.click();\n"
@@ -5161,18 +5170,26 @@ def test_search_pin_popup_offers_pin_actions():
         + "buttons[3].handlers.click();\n"
         + "buttons[4].handlers.click();\n"
         + "console.log(JSON.stringify({\n"
-        + "  title: popup.childNodes[0].textContent,\n"
-        + "  coords: popup.childNodes[1].textContent,\n"
+        + "  headerCls: header.className,\n"
+        + "  title: header.childNodes[0].textContent,\n"
+        + "  titleCls: header.childNodes[0].className,\n"
+        + "  coords: header.childNodes[1].textContent,\n"
+        + "  coordsCls: header.childNodes[1].className,\n"
         + "  cls: actions.className,\n"
+        + "  goCls: buttons[0].className,\n"
         + "  labels: buttons.map(function (b) { return b.textContent; }),\n"
         + "  needsDevice: buttons[0].dataset.needsDevice,\n"
         + "  withoutDevice: withoutDevice, withDevice: withDevice,\n"
         + "  calls: calls, copied: copied, status: logLatest()}));"
     )
     result = run_app_js(statements)
+    assert result["headerCls"] == "popup-header"
     assert result["title"] == "Tokyo"
+    assert result["titleCls"] == "popup-title"
     assert result["coords"] == "35.6812, 139.7671"
+    assert result["coordsCls"] == "popup-coords"
     assert result["cls"] == "popup-actions"
+    assert result["goCls"] == "primary popup-action-full"
     assert result["labels"] == [
         "Go here", "Set dest", "+ Waypoint", "Copy coords", "Clear pin"]
     assert result["needsDevice"] == "true"
@@ -5266,14 +5283,17 @@ def test_waypoint_popup_moves_and_removes_the_waypoint():
         + "  {latitude: 3, longitude: 4}];\n"
         + "const first = waypointPopup({latitude: 1, longitude: 2}, 0);\n"
         + "const last = waypointPopup({latitude: 3, longitude: 4}, 1);\n"
-        + "const firstButtons = first.childNodes[2].childNodes;\n"
-        + "const lastButtons = last.childNodes[2].childNodes;\n"
+        + "const firstButtons = first.childNodes[1].childNodes;\n"
+        + "const lastButtons = last.childNodes[1].childNodes;\n"
         + "firstButtons[1].handlers.click();\n"
         + "lastButtons[0].handlers.click();\n"
         + "firstButtons[2].handlers.click();\n"
         + "console.log(JSON.stringify({\n"
-        + "  title: first.childNodes[0].textContent,\n"
-        + "  coords: first.childNodes[1].textContent,\n"
+        + "  headerCls: first.childNodes[0].className,\n"
+        + "  title: first.childNodes[0].childNodes[0].textContent,\n"
+        + "  titleCls: first.childNodes[0].childNodes[0].className,\n"
+        + "  coords: first.childNodes[0].childNodes[1].textContent,\n"
+        + "  coordsCls: first.childNodes[0].childNodes[1].className,\n"
         + "  labels: firstButtons.map(function (b) { return b.textContent; }),\n"
         + "  removeCls: firstButtons[2].className,\n"
         + "  firstEarlier: firstButtons[0].disabled,\n"
@@ -5283,10 +5303,13 @@ def test_waypoint_popup_moves_and_removes_the_waypoint():
         + "  calls: calls}));"
     )
     result = run_app_js(statements)
+    assert result["headerCls"] == "popup-header"
     assert result["title"] == "Waypoint #1"
+    assert result["titleCls"] == "popup-title"
     assert result["coords"] == "1.0000, 2.0000"
+    assert result["coordsCls"] == "popup-coords"
     assert result["labels"] == ["↑ Earlier", "↓ Later", "Remove"]
-    assert result["removeCls"] == "danger"
+    assert result["removeCls"] == "danger popup-action-full"
     # The first waypoint cannot move earlier, the last cannot move later.
     assert result["firstEarlier"] is True
     assert result["firstLater"] is False
@@ -5524,3 +5547,202 @@ def test_map_route_control_has_waypoint_list_propagation_guards():
     assert ".map-waypoint-list {" in css
     assert ".map-waypoint-item.dragging {" in css
     assert ".map-waypoint-item.drag-over {" in css
+
+
+# --- Chunk 9: UI taste precision (popups, concentric radii, alignment) ---
+
+
+def test_style_has_popup_chrome_and_concentric_action_grid():
+    css = (WEB_DIR / "style.css").read_text(encoding="utf-8")
+    for rule in (
+        ".leaflet-popup-content-wrapper {",
+        ".leaflet-popup-content {",
+        ".leaflet-popup-tip {",
+        ".leaflet-popup-close-button {",
+        ".popup-header {",
+        ".popup-title {",
+        ".popup-coords {",
+        ".popup-actions {",
+        ".popup-actions button {",
+        ".popup-action-full {",
+    ):
+        assert rule in css, rule
+    # The card and its buttons are concentric: 12 - 8 = 4.
+    wrapper = css[css.index(".leaflet-popup-content-wrapper {"):
+                 css.index(".leaflet-popup-content {")]
+    assert "border: 1px solid var(--panel-border);" in wrapper
+    assert "border-radius: 12px;" in wrapper
+    assert "padding: 8px;" in wrapper
+    # Leaflet's bulky default margin is removed and a min width is set.
+    content = css[css.index(".leaflet-popup-content {"):
+                  css.index(".leaflet-popup-tip {")]
+    assert "margin: 0;" in content
+    assert "min-width: 196px;" in content
+    # The header keeps its title clear of Leaflet's close button.
+    header = css[css.index(".popup-header {"):]
+    assert "padding-right: 20px;" in header[:header.index("}")]
+    # The action grid stretches every button to a shared column edge.
+    assert re.search(r"\.popup-actions \{[^}]*display: grid;", css)
+    assert re.search(
+        r"\.popup-actions \{[^}]*"
+        r"grid-template-columns: repeat\(2, minmax\(0, 1fr\)\);", css)
+    buttons = css[css.index(".popup-actions button {"):
+                  css.index(".popup-action-full {")]
+    assert "width: 100%;" in buttons
+    assert "border-radius: 4px;" in buttons
+    full = css[css.index(".popup-action-full {"):]
+    assert "grid-column: 1 / -1;" in full[:full.index("}")]
+
+
+def test_style_has_concentric_radii_across_containers():
+    css = (WEB_DIR / "style.css").read_text(encoding="utf-8")
+
+    def block(selector, end):
+        text = css[css.index(selector):]
+        return text[:text.index(end)]
+
+    row_menu = block(".row-menu {", ".row-menu button {")
+    assert "border-radius: 10px;" in row_menu
+    assert "padding: 4px;" in row_menu
+    assert "border-radius: 6px;" in block(
+        ".row-menu button {", "/* Route actions")
+
+    route = block(".map-route-control {", ".map-route-actions {")
+    assert "border-radius: 10px;" in route
+    assert "padding: 4px;" in route
+    assert "border-radius: 6px;" in block(
+        ".map-waypoint-item {", ".map-waypoint-item.dragging")
+    assert "border-radius: 6px;" in block(
+        ".map-route-control button {", ".map-route-control button:hover")
+
+    advanced = block(".advanced-settings {", ".advanced-summary {")
+    assert "border-radius: 12px;" in advanced
+    assert "padding: 6px;" in advanced
+
+    for selector in (".panel {", ".table-panel {"):
+        panel = block(selector, "}")
+        assert "border-radius: 16px;" in panel
+        assert "padding: 10px;" in panel
+    assert "border-radius: 6px;" in block("\n.map {", "}")
+
+
+def test_style_right_aligns_numeric_headers_and_stretches_row_buttons():
+    css = (WEB_DIR / "style.css").read_text(encoding="utf-8")
+    assert ".location-table th.col-coord," in css
+    assert ".location-table th.col-clock {" in css
+    clock = css[css.index(".location-table th.col-clock {"):]
+    assert "text-align: right;" in clock[:clock.index("}")]
+    form_row = css[css.index(".advanced-body .form-row > button {"):]
+    assert "width: 100%;" in form_row[:form_row.index("}")]
+    sidebar = css[css.index(".sidebar {"):]
+    assert "overscroll-behavior: contain;" in sidebar[:sidebar.index("}")]
+    scroll = css[css.index(".table-scroll {"):]
+    assert "overscroll-behavior: contain;" in scroll[:scroll.index("}")]
+    toggle = css[css.index(".toggle-row {"):]
+    assert "gap: 8px;" in toggle[:toggle.index("}")]
+
+
+def test_style_lines_up_waypoint_columns_and_filter_chips():
+    css = (WEB_DIR / "style.css").read_text(encoding="utf-8")
+
+    def block(selector):
+        text = css[css.index(selector):]
+        return text[:text.index("}")]
+
+    assert "width: 12px;" in block(".waypoint-grip {")
+    assert "width: 16px;" in block(".waypoint-num {")
+    assert "font-variant-numeric: tabular-nums;" in block(".waypoint-num {")
+    assert "min-width: 0;" in block(".waypoint-coords {")
+    assert "width: 18px;" in block(".map-route-control .waypoint-remove {")
+    chip = block(".filter-chip {")
+    assert "min-height: 28px;" in chip
+    assert "display: inline-flex;" in chip
+    assert "align-items: center;" in chip
+    # The name cell is a flex row and the tags share the name's left edge.
+    name_row = css[css.index(".location-name-row {"):
+                   css.index(".location-name {")]
+    assert "display: flex;" in name_row
+    fav = block(".fav-toggle {")
+    assert "width: 18px;" in fav
+    assert "flex-shrink: 0;" in fav
+    tags = block(".location-tags {")
+    assert "padding-left: 24px;" in tags
+
+
+def test_map_popup_options_autopan_reach_every_bind_popup():
+    js = read_app_js()
+    assert "const MAP_POPUP_OPTIONS = {" in js
+    assert "autoPan: true," in js
+    assert "autoPanPaddingTopLeft: [16, 16]," in js
+    assert "autoPanPaddingBottomRight: [16, 16]," in js
+    assert "maxWidth: 260," in js
+    assert "minWidth: 196," in js
+    for call in (
+        "marker.bindPopup(markerPopup(location), MAP_POPUP_OPTIONS)",
+        "searchMarker.bindPopup(searchPinPopup(result), MAP_POPUP_OPTIONS)",
+        "marker.bindPopup(waypointPopup(point, index), MAP_POPUP_OPTIONS)",
+    ):
+        assert call in js, call
+
+
+def test_fit_helpers_reserve_the_route_control_height():
+    js = read_app_js()
+    assert "function mapFitOptions(extra)" in js
+    assert "map.fitBounds(bounds, mapFitOptions({ maxZoom: 12 }))" in js
+    assert "map.fitBounds(L.latLngBounds(pairs), mapFitOptions(options))" in js
+    # focusLocation keeps its exact existing fit.
+    assert "fitBounds(L.latLngBounds(points), {maxZoom: 14})" in js
+
+
+def test_map_fit_options_fall_back_and_measure_the_route_control():
+    statements = (
+        js_page()
+        + "routeControlContainer = null;\n"
+        + "const plain = mapFitOptions({maxZoom: 12});\n"
+        + "routeControlContainer = {offsetHeight: 120};\n"
+        + "const withControl = mapFitOptions({});\n"
+        + "routeControlContainer = {offsetHeight: 0};\n"
+        + "const zeroHeight = mapFitOptions({});\n"
+        + "console.log(JSON.stringify({plain: plain,\n"
+        + "  withControl: withControl, zeroHeight: zeroHeight}));"
+    )
+    result = run_app_js(statements)
+    assert result["plain"] == {"maxZoom": 12, "padding": [30, 30]}
+    assert result["withControl"] == {
+        "paddingTopLeft": [30, 30],
+        "paddingBottomRight": [30, 136],
+    }
+    assert result["zeroHeight"] == {"padding": [30, 30]}
+
+
+def test_location_row_puts_the_star_before_the_name():
+    statements = (
+        js_page(TABLE_STUB)
+        + CREATED_COLLECTOR
+        + "state.locations = [{id: 'a', name: 'Home', latitude: 1,\n"
+        + "  longitude: 2, utc_offset_minutes: 540, timezone: 'Asia/Tokyo',\n"
+        + "  favorite: true, tags: ['work']}];\n"
+        + "renderLocations();\n"
+        + "const row = created.filter(function (n) {\n"
+        + "  return n.className &&\n"
+        + "    n.className.indexOf('location-name-row') >= 0;\n"
+        + "})[0];\n"
+        + "const name = created.filter(function (n) {\n"
+        + "  return n.className === 'location-name';\n"
+        + "})[0];\n"
+        + "const star = created.filter(function (n) {\n"
+        + "  return n.className && n.className.indexOf('fav-toggle') >= 0;\n"
+        + "})[0];\n"
+        + "console.log(JSON.stringify({\n"
+        + "  rowCls: row && row.className,\n"
+        + "  first: Boolean(row && row.childNodes[0] === star),\n"
+        + "  second: Boolean(row && row.childNodes[1] === name),\n"
+        + "  nameText: name && name.textContent,\n"
+        + "  starCls: star && star.className}));"
+    )
+    result = run_app_js(statements)
+    assert result["rowCls"] == "location-name-row"
+    assert result["first"] is True
+    assert result["second"] is True
+    assert result["nameText"] == "Home"
+    assert result["starCls"] == "fav-toggle active"

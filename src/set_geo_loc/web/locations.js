@@ -141,11 +141,14 @@ function locationRow(location) {
     fields.tags.placeholder = 'Tags (comma-separated)';
     nameCell.appendChild(fields.tags);
   } else {
-    const nameLine = document.createElement('div');
+    const nameRow = document.createElement('div');
+    nameRow.className = 'location-name-row';
+    nameRow.appendChild(favoriteToggle(location));
+    const nameLine = document.createElement('span');
     nameLine.className = 'location-name';
     nameLine.textContent = location.name;
-    nameLine.appendChild(favoriteToggle(location));
-    nameCell.appendChild(nameLine);
+    nameRow.appendChild(nameLine);
+    nameCell.appendChild(nameRow);
     if (location.tags && location.tags.length) {
       nameCell.appendChild(tagPills(location.tags));
     }
@@ -1129,7 +1132,7 @@ function drawSearchMarker(result) {
     className: 'map-marker search-pin',
   }).addTo(map);
   if (searchMarker && typeof searchMarker.bindPopup === 'function') {
-    searchMarker.bindPopup(searchPinPopup(result));
+    searchMarker.bindPopup(searchPinPopup(result), MAP_POPUP_OPTIONS);
   }
   if (searchMarker && typeof searchMarker.on === 'function') {
     // Clicking the pin opens its own popup; without stopping the click
@@ -1148,19 +1151,25 @@ function drawSearchMarker(result) {
 
 function searchPinPopup(result) {
   const popup = document.createElement('div');
+  const header = document.createElement('div');
+  header.className = 'popup-header';
   const name = document.createElement('strong');
+  name.className = 'popup-title';
   name.textContent = result.name || 'Pinned point';
   const coords = document.createElement('div');
+  coords.className = 'popup-coords';
   coords.textContent = fmtCoord(result.latitude) + ', ' +
     fmtCoord(result.longitude);
-  popup.appendChild(name);
-  popup.appendChild(coords);
+  header.appendChild(name);
+  header.appendChild(coords);
+  popup.appendChild(header);
 
   const actions = document.createElement('div');
   actions.className = 'popup-actions';
 
   const goButton = document.createElement('button');
   goButton.type = 'button';
+  goButton.className = 'primary popup-action-full';
   goButton.textContent = 'Go here';
   goButton.dataset.needsDevice = 'true';
   goButton.disabled = !state.selectedUdid || state.busy;

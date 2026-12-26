@@ -17,6 +17,17 @@ const TILE_LAYERS = {
   },
 };
 
+// Popup chrome shared by every marker popup: the autoPan padding keeps
+// the popup clear of the map edges (Leaflet otherwise clips the top of a
+// tall popup), and the width bounds keep the action grid compact.
+const MAP_POPUP_OPTIONS = {
+  autoPan: true,
+  autoPanPaddingTopLeft: [16, 16],
+  autoPanPaddingBottomRight: [16, 16],
+  maxWidth: 260,
+  minWidth: 196,
+};
+
 let map = null;
 let markerLayer = null;
 // Street-level zoom for views that jump to the position the app set on
@@ -118,19 +129,24 @@ function locationMarker(location) {
     radius: 5,
     className: 'map-marker',
   });
-  marker.bindPopup(markerPopup(location));
+  marker.bindPopup(markerPopup(location), MAP_POPUP_OPTIONS);
   return marker;
 }
 
 function markerPopup(location) {
   const popup = document.createElement('div');
+  const header = document.createElement('div');
+  header.className = 'popup-header';
   const name = document.createElement('strong');
+  name.className = 'popup-title';
   name.textContent = location.name;
   const coords = document.createElement('div');
+  coords.className = 'popup-coords';
   coords.textContent = fmtCoord(location.latitude) + ', ' +
     fmtCoord(location.longitude);
-  popup.appendChild(name);
-  popup.appendChild(coords);
+  header.appendChild(name);
+  header.appendChild(coords);
+  popup.appendChild(header);
   // Build a route straight from the popup: the same two actions the
   // table's row menu offers, one click from the pin itself.
   const actions = document.createElement('div');
@@ -175,6 +191,21 @@ function updateMapView(firstRender, appliedChanged) {
   if (firstRender) fitToMarkers();
 }
 
+function mapFitOptions(extra) {
+  const options = Object.assign({}, extra);
+  // The bottom-left route control covers part of the map; reserve its
+  // height so no marker or popup hides behind it. Without a measured
+  // control the plain padding keeps the previous behavior.
+  if (routeControlContainer && routeControlContainer.offsetHeight > 0) {
+    options.paddingTopLeft = [30, 30];
+    options.paddingBottomRight = [30,
+      Math.max(30, routeControlContainer.offsetHeight + 16)];
+  } else {
+    options.padding = [30, 30];
+  }
+  return options;
+}
+
 function fitToMarkers() {
   if (isMapCollapsed()) {
     pendingMapRefit = fitToMarkers;
@@ -184,7 +215,7 @@ function fitToMarkers() {
     return [l.latitude, l.longitude];
   }));
   // maxZoom keeps a single location from zooming in to street level.
-  map.fitBounds(bounds, { padding: [30, 30], maxZoom: 12 });
+  map.fitBounds(bounds, mapFitOptions({ maxZoom: 12 }));
 }
 
 // A table row click pans/zooms to the location and opens its popup. The
@@ -708,13 +739,18 @@ let routePreview = null;
 
 function waypointPopup(point, index) {
   const popup = document.createElement('div');
+  const header = document.createElement('div');
+  header.className = 'popup-header';
   const title = document.createElement('strong');
+  title.className = 'popup-title';
   title.textContent = 'Waypoint #' + (index + 1);
   const coords = document.createElement('div');
+  coords.className = 'popup-coords';
   coords.textContent = fmtCoord(point.latitude) + ', ' +
     fmtCoord(point.longitude);
-  popup.appendChild(title);
-  popup.appendChild(coords);
+  header.appendChild(title);
+  header.appendChild(coords);
+  popup.appendChild(header);
 
   const actions = document.createElement('div');
   actions.className = 'popup-actions';
@@ -737,7 +773,7 @@ function waypointPopup(point, index) {
 
   const remove = document.createElement('button');
   remove.type = 'button';
-  remove.className = 'danger';
+  remove.className = 'danger popup-action-full';
   remove.textContent = 'Remove';
   remove.addEventListener('click', function () {
     removeRunWaypoint(index);
@@ -767,7 +803,7 @@ function renderWaypointMarkers() {
     // A drag moves the point, a click opens its options. Minimal test
     // stubs return a marker without bindPopup/on, so guard each wire.
     if (marker && typeof marker.bindPopup === 'function') {
-      marker.bindPopup(waypointPopup(point, index));
+      marker.bindPopup(waypointPopup(point, index), MAP_POPUP_OPTIONS);
     }
     if (marker && typeof marker.on === 'function') {
       marker.on('dragend', function () {

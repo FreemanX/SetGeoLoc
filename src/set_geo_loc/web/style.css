@@ -71,6 +71,7 @@ main {
   flex-direction: column;
   gap: 12px;
   overflow-y: auto;
+  overscroll-behavior: contain;
 }
 
 .table-panel {
@@ -78,8 +79,10 @@ main {
   min-width: 0;
   background: var(--panel);
   border: 1px solid var(--panel-border);
-  border-radius: 10px;
-  padding: 12px;
+  /* 16 - 10 = 6: concentric with every 6px input, select, button
+     and the .map inside. */
+  border-radius: 16px;
+  padding: 10px;
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -88,6 +91,7 @@ main {
 .table-scroll {
   flex: 1;
   overflow: auto;
+  overscroll-behavior: contain;
 }
 
 .logo-button {
@@ -112,8 +116,9 @@ main {
 .panel {
   background: var(--panel);
   border: 1px solid var(--panel-border);
-  border-radius: 10px;
-  padding: 12px;
+  /* 16 - 10 = 6: matches the 6px inputs, selects and buttons inside. */
+  border-radius: 16px;
+  padding: 10px;
 }
 
 .panel-title {
@@ -422,7 +427,7 @@ button.remove.armed {
   flex: 1;
   min-height: 0;
   border: 1px solid var(--panel-border);
-  border-radius: 8px;
+  border-radius: 6px;
   overflow: hidden;
 }
 
@@ -589,12 +594,68 @@ button.remove.armed {
     color: var(--text);
     border-color: var(--panel-border);
   }
+}
 
-  .leaflet-popup-content-wrapper,
-  .leaflet-popup-tip {
-    background: var(--panel);
-    color: var(--text);
-  }
+/* Map popups: a compact themed card. The wrapper's 12px radius and 8px
+   padding pair with the 4px action buttons so the inner corners stay
+   concentric (12 - 8 = 4). */
+.leaflet-popup-content-wrapper {
+  background: var(--panel);
+  color: var(--text);
+  border: 1px solid var(--panel-border);
+  border-radius: 12px;
+  padding: 8px;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.35);
+}
+
+/* Leaflet's default margin is bulky and clips the popup against the map
+   edge; the wrapper's own padding replaces it. */
+.leaflet-popup-content {
+  margin: 0;
+  min-width: 196px;
+}
+
+.leaflet-popup-tip {
+  background: var(--panel);
+}
+
+.leaflet-container a.leaflet-popup-close-button {
+  top: 6px;
+  right: 6px;
+  width: 20px;
+  height: 20px;
+  line-height: 20px;
+  color: var(--text-secondary);
+}
+
+.leaflet-container a.leaflet-popup-close-button:hover,
+.leaflet-container a.leaflet-popup-close-button:focus {
+  color: var(--text);
+}
+
+/* The popup header keeps the title clear of Leaflet's close button and
+   sets the title and coordinates on one clean left edge. */
+.popup-header {
+  padding-right: 20px;
+  margin-bottom: 8px;
+}
+
+.popup-title {
+  display: block;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+  line-height: 1.3;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.popup-coords {
+  margin-top: 2px;
+  font-family: ui-monospace, 'SF Mono', Menlo, monospace;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-secondary);
 }
 
 /* Locate control: a hand-rolled control styled like the bundled ones;
@@ -626,9 +687,9 @@ button.remove.armed {
   align-items: stretch;
   gap: 4px;
   max-width: 240px;
-  padding: 3px;
+  padding: 4px;
   border: 1px solid var(--panel-border);
-  border-radius: 6px;
+  border-radius: 10px;
   background: var(--panel);
 }
 
@@ -651,7 +712,7 @@ button.remove.armed {
   align-items: center;
   gap: 6px;
   padding: 3px 5px;
-  border-radius: 4px;
+  border-radius: 6px;
   background: var(--input-bg);
   font-size: 11px;
   cursor: grab;
@@ -666,19 +727,25 @@ button.remove.armed {
 }
 
 .waypoint-grip {
+  width: 12px;
+  flex-shrink: 0;
+  text-align: center;
   color: var(--text-secondary);
   cursor: grab;
 }
 
 .waypoint-num {
-  min-width: 14px;
+  width: 16px;
+  flex-shrink: 0;
   text-align: center;
   font-weight: 600;
+  font-variant-numeric: tabular-nums;
   color: var(--text-secondary);
 }
 
 .waypoint-coords {
   flex: 1;
+  min-width: 0;
   font-family: monospace;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
@@ -686,6 +753,9 @@ button.remove.armed {
 }
 
 .map-route-control .waypoint-remove {
+  width: 18px;
+  flex-shrink: 0;
+  text-align: center;
   padding: 0 4px;
   border: none;
   border-radius: 3px;
@@ -703,7 +773,7 @@ button.remove.armed {
 .map-route-control button {
   padding: 3px 8px;
   border: 1px solid var(--panel-border);
-  border-radius: 4px;
+  border-radius: 6px;
   background: var(--input-bg);
   color: var(--text-secondary);
   font-size: 11px;
@@ -744,6 +814,13 @@ button.remove.armed {
   text-transform: uppercase;
   letter-spacing: 0.04em;
   color: var(--text-secondary);
+}
+
+/* The numeric columns right-align in their cells, so their headers must
+   right-align too or the labels float off the values. */
+.location-table th.col-coord,
+.location-table th.col-clock {
+  text-align: right;
 }
 
 .sort-header {
@@ -787,7 +864,16 @@ button.remove.armed {
   color: var(--text-secondary);
 }
 
+/* The name cell is a flex row: a fixed star column then the name, so
+   every star lines up on one axis and every name on another. */
+.location-name-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
 .location-name {
+  min-width: 0;
   font-weight: 600;
 }
 
@@ -820,30 +906,41 @@ tr.location.current {
   display: flex;
   flex-direction: column;
   gap: 4px;
-  padding: 6px;
+  padding: 4px;
   background: var(--panel);
   border: 1px solid var(--panel-border);
-  border-radius: 8px;
+  border-radius: 10px;
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
 }
 
 .row-menu button {
   text-align: left;
   white-space: nowrap;
+  border-radius: 6px;
 }
 
-/* Route actions inside a map popup: two compact buttons under the
-   pin's name and coordinates. */
+/* Route actions inside a map popup: a two-column grid so every button
+   shares the same vertical edges. The wrapper's 12px radius and 8px
+   padding leave the 4px buttons concentric (12 - 8 = 4). */
 .popup-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  margin-top: 6px;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px;
+  margin-top: 0;
 }
 
 .popup-actions button {
-  padding: 3px 8px;
-  font-size: 11px;
+  width: 100%;
+  padding: 5px 8px;
+  font-size: 12px;
+  border-radius: 4px;
+  text-align: center;
+  white-space: nowrap;
+}
+
+/* A primary or destructive action that spans the whole grid width. */
+.popup-action-full {
+  grid-column: 1 / -1;
 }
 
 tr.location.editing {
@@ -889,8 +986,9 @@ tr.location.editing {
 
 .advanced-settings {
   border: 1px solid var(--panel-border);
-  border-radius: 8px;
-  padding: 6px 8px;
+  /* 12 - 6 = 6: concentric with the 6px inputs and buttons inside. */
+  border-radius: 12px;
+  padding: 6px;
   background: var(--input-bg);
 }
 
@@ -919,6 +1017,12 @@ tr.location.editing {
   margin-bottom: 0;
 }
 
+/* A standalone button in a form row spans the row, so it lines up with
+   the left and right edges of paired buttons and inputs. */
+.advanced-body .form-row > button {
+  width: 100%;
+}
+
 .advanced-body .form-row:not(:has(> :not(.hidden))) {
   display: none;
 }
@@ -927,7 +1031,7 @@ tr.location.editing {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 6px;
+  gap: 8px;
 }
 
 .info-tip {
@@ -1013,14 +1117,16 @@ tr.location.editing {
 
 /* The star beside a name: hollow when not a favorite, filled when it is. */
 .fav-toggle {
-  margin-left: 6px;
-  padding: 0 2px;
+  width: 18px;
+  flex-shrink: 0;
+  margin: 0;
+  padding: 0;
   border: 0;
   background: none;
   color: var(--text-secondary);
   font-size: 13px;
   line-height: 1;
-  vertical-align: middle;
+  text-align: center;
 }
 
 .fav-toggle:hover:not(:disabled) {
@@ -1032,12 +1138,14 @@ tr.location.editing {
   color: var(--accent);
 }
 
-/* Compact tag badges under a name; each filters the table by its tag. */
+/* Compact tag badges under a name; each filters the table by its tag.
+   The 24px indent lines them up with the name beside the star column. */
 .location-tags {
   display: flex;
   flex-wrap: wrap;
   gap: 4px;
   margin-top: 3px;
+  padding-left: 24px;
 }
 
 .tag-pill {
@@ -1093,6 +1201,9 @@ tr.location.editing {
 }
 
 .filter-chip {
+  display: inline-flex;
+  align-items: center;
+  min-height: 28px;
   padding: 3px 10px;
   border: 1px solid var(--panel-border);
   border-radius: 12px;

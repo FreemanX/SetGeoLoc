@@ -836,10 +836,8 @@ function fitMapToPoints(pairs) {
   if (!map || typeof map.fitBounds !== 'function') return;
   if (typeof isMapCollapsed === 'function' && isMapCollapsed()) return;
   if (typeof L === 'undefined' || typeof L.latLngBounds !== 'function') return;
-  const options = pairs.length === 1
-    ? { padding: [30, 30], maxZoom: 14 }
-    : { padding: [30, 30] };
-  map.fitBounds(L.latLngBounds(pairs), options);
+  const options = pairs.length === 1 ? { maxZoom: 14 } : {};
+  map.fitBounds(L.latLngBounds(pairs), mapFitOptions(options));
 }
 
 // Delete keeps its two-step confirmation inside the button: the first
