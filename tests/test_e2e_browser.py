@@ -25,7 +25,7 @@ from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import SimpleNamespace
-from urllib.parse import unquote, urlparse
+from urllib.parse import parse_qs, unquote, urlparse
 
 import pytest
 
@@ -132,13 +132,49 @@ class FakeDevicectlRunner:
         ]
 
 
-def fake_fetch_json(url, headers=None):
-    """An offline OSRM stand-in: a straight polyline start -> end.
+# Reverse-geocode stub state: one readable name per coordinate bucket,
+# assigned in first-seen order so two distinct map clicks can never
+# resolve to the same label (which the three-waypoint draw test relies
+# on). The bucket matches the backend's four-decimal cache key (~11 m).
+_REVERSE_NAME_BY_BUCKET = {}
 
-    The URL shape is ``.../route/v1/<profile>/lon,lat;lon,lat?...`` with
-    GeoJSON coordinates as ``[lon, lat]``, matching what routing.py
-    parses.
+
+def _reverse_place_name(latitude, longitude):
+    """A stable, distinct place name for a coordinate bucket.
+
+    Distinct coordinates get distinct names ("Spot A", "Spot B", ...),
+    so the resolved labels never collapse two points into one.
     """
+    bucket = (round(latitude, 4), round(longitude, 4))
+    name = _REVERSE_NAME_BY_BUCKET.get(bucket)
+    if name is None:
+        index = len(_REVERSE_NAME_BY_BUCKET)
+        letter = chr(ord("A") + index % 26)
+        suffix = "" if index < 26 else str(index // 26 + 1)
+        name = "Spot %s%s" % (letter, suffix)
+        _REVERSE_NAME_BY_BUCKET[bucket] = name
+    return name
+
+
+def fake_fetch_json(url, headers=None):
+    """An offline stand-in for OSRM routing and Nominatim reverse geocoding.
+
+    Routing URLs (``.../route/v1/<profile>/lon,lat;lon,lat?...``) get a
+    straight polyline start -> end with GeoJSON ``[lon, lat]`` pairs,
+    matching what routing.py parses. Reverse URLs
+    (``.../reverse?...&lat=..&lon=..``) get a realistic JSONv2 payload
+    whose short name varies by coordinate bucket.
+    """
+    if "/reverse" in url:
+        query = parse_qs(urlparse(url).query)
+        name = _reverse_place_name(
+            float(query["lat"][0]), float(query["lon"][0])
+        )
+        return {
+            "name": name,
+            "display_name": name + ", Auckland",
+            "address": {"suburb": name, "city": "Auckland"},
+        }
     tail = url.split("/route/v1/", 1)[1].split("/", 1)[1].split("?")[0]
     points = []
     for pair in tail.split(";"):
@@ -841,7 +877,12 @@ def test_draw_route_mode_waypoint_list_and_clear(app):
     )
     assert contrast["color"] != contrast["background"], contrast
 
-    # Three map clicks append three distinct waypoints.
+    # Three map clicks append three distinct waypoints. Each raw point
+    # resolves a background place name, so wait for the in-flight lookups
+    # to settle before reading the labels: the assertion below is about
+    # distinct spots, not about which of the two labels a row shows. (A
+    # world-view click can land past the antimeridian, which the backend
+    # rejects; that row keeps its coordinate label.)
     for index, (fraction_x, fraction_y) in enumerate(
         [(0.45, 0.25), (0.70, 0.40), (0.50, 0.55)]
     ):
@@ -850,13 +891,18 @@ def test_draw_route_mode_waypoint_list_and_clear(app):
             "document.querySelectorAll('.map-waypoint-item').length === %d"
             % (index + 1)
         )
+    browser.wait(
+        "state.runWaypoints.length === 3 && "
+        "Object.keys(placeNamePending).length === 0",
+        8000,
+    )
 
-    coordinates = browser.eval(
+    labels = browser.eval(
         "Array.from(document.querySelectorAll('.map-waypoint-item .waypoint-coords'))"
         ".map(c => c.textContent)"
     )
-    assert len(coordinates) == 3
-    assert len(set(coordinates)) == 3, coordinates
+    assert len(labels) == 3
+    assert len(set(labels)) == 3, labels
     assert (
         browser.eval("document.querySelectorAll('.map-marker.waypoint').length") == 3
     )
@@ -873,7 +919,7 @@ def test_draw_route_mode_waypoint_list_and_clear(app):
         "Array.from(document.querySelectorAll('.map-waypoint-item .waypoint-coords'))"
         ".map(c => c.textContent)"
     )
-    assert remaining == [coordinates[0], coordinates[2]], remaining
+    assert remaining == [labels[0], labels[2]], remaining
     assert (
         browser.eval("document.querySelectorAll('.map-marker.waypoint').length") == 2
     )
@@ -1192,5 +1238,321 @@ def test_movement_simulation_end_to_end(app):
         10000,
     )
     assert browser.eval("state.movementRunning") is False
+
+    assert_no_browser_errors(browser)
+
+
+# --- scenario 7: the current device location is distinguished -----------
+
+
+def applied_and_other_row(browser):
+    """(applied row index, a different row index) in the rendered table."""
+    ids = browser.eval(
+        "Array.from(document.querySelectorAll('#location-table tr.location'))"
+        ".map(r => r.dataset.id)"
+    )
+    applied = browser.eval("state.lastAppliedId")
+    assert applied in ids, (applied, ids)
+    applied_index = ids.index(applied)
+    other_index = next(i for i, value in enumerate(ids) if value != applied)
+    return applied_index, other_index
+
+
+def test_current_device_location_popup_and_row_menu(app):
+    browser = app.browser
+    open_app(browser, app.url)
+
+    # Go applies row 0's location, so that pin is where the iPhone is.
+    browser.click(".location-actions button", index=0)
+    browser.wait("state.lastAppliedId !== null", 10000)
+    browser.wait("state.devicePosition !== null", 10000)
+    applied_index, other_index = applied_and_other_row(browser)
+
+    # Clicking the applied row opens its marker popup: the badge shows,
+    # "Set dest" is gone and the lone waypoint action fills the grid.
+    browser.click("#location-table tr.location .location-name", index=applied_index)
+    browser.wait("document.querySelector('.leaflet-popup-content-wrapper') !== null")
+    browser.sleep(500)  # let the Leaflet pan animation settle
+    popup = browser.eval(
+        "(() => {"
+        " const badge = document.querySelector('.popup-current-badge');"
+        " const wrapper = document.querySelector('.popup-actions');"
+        " const buttons = Array.from(wrapper.querySelectorAll('button'));"
+        " const waypoint = buttons.find(b => b.textContent === '+ Waypoint');"
+        " return {"
+        "  badgeText: badge ? badge.textContent : null,"
+        "  badgeWidth: badge ? badge.getBoundingClientRect().width : 0,"
+        "  labels: buttons.map(b => b.textContent),"
+        "  waypointClass: waypoint ? waypoint.className : null,"
+        "  waypointWidth: waypoint ? waypoint.getBoundingClientRect().width : 0,"
+        "  wrapperWidth: wrapper.getBoundingClientRect().width};"
+        "})()"
+    )
+    assert popup["badgeText"] == "Current device location", popup
+    assert popup["badgeWidth"] > 0, popup
+    assert popup["labels"] == ["+ Waypoint"], popup
+    assert "popup-action-full" in popup["waypointClass"], popup
+    assert abs(popup["waypointWidth"] - popup["wrapperWidth"]) <= 2, popup
+
+    # The applied location's row menu drops "Set as destination"...
+    browser.click(".row-menu-button", index=applied_index)
+    browser.wait("document.querySelector('.row-menu') !== null")
+    current_items = browser.eval(
+        "Array.from(document.querySelectorAll('.row-menu button'))"
+        ".map(b => b.textContent)"
+    )
+    assert current_items == [
+        "Add as waypoint",
+        "Edit",
+        "Copy coordinates",
+        "Remove",
+    ], current_items
+    browser.eval("closeRowMenu(); true")
+
+    # ...while a different, non-current row keeps it.
+    browser.click(".row-menu-button", index=other_index)
+    browser.wait("document.querySelector('.row-menu') !== null")
+    other_items = browser.eval(
+        "Array.from(document.querySelectorAll('.row-menu button'))"
+        ".map(b => b.textContent)"
+    )
+    assert other_items == [
+        "Set as destination",
+        "Add as waypoint",
+        "Edit",
+        "Copy coordinates",
+        "Remove",
+    ], other_items
+    browser.eval("closeRowMenu(); true")
+
+    assert_no_browser_errors(browser)
+
+
+# --- scenario 8: the elevated compact row menu --------------------------
+
+
+def test_row_menu_is_elevated_flat_and_spaced(app):
+    browser = app.browser
+    open_app(browser, app.url)
+
+    browser.click(".row-menu-button", index=0)
+    browser.wait("document.querySelector('.row-menu') !== null")
+
+    styles = browser.eval(
+        "(() => {"
+        " const probe = document.createElement('div');"
+        " document.body.appendChild(probe);"
+        " probe.style.background = 'var(--menu-bg)';"
+        " const menuToken = getComputedStyle(probe).backgroundColor;"
+        " probe.style.background = 'var(--panel)';"
+        " const panelToken = getComputedStyle(probe).backgroundColor;"
+        " probe.remove();"
+        " const menu = document.querySelector('.row-menu');"
+        " const menuStyle = getComputedStyle(menu);"
+        " const buttonStyle = getComputedStyle(menu.querySelector('button'));"
+        " const panel = getComputedStyle(document.querySelector('.table-panel'));"
+        " return {menuBg: menuStyle.backgroundColor,"
+        "  menuToken: menuToken, panelToken: panelToken,"
+        "  panelBg: panel.backgroundColor,"
+        "  gap: menuStyle.gap, padding: menuStyle.padding,"
+        "  radius: menuStyle.borderRadius, border: menuStyle.borderTopWidth,"
+        "  shadow: menuStyle.boxShadow,"
+        "  buttonBorderTop: buttonStyle.borderTopWidth,"
+        "  buttonBg: buttonStyle.backgroundColor};"
+        "})()"
+    )
+    # The menu paints the elevated surface token, not the panel surface.
+    assert styles["menuBg"] == styles["menuToken"], styles
+    # In dark mode the elevated token is visibly lighter than the panel;
+    # in light mode the border and shadow carry the elevation instead, so
+    # only demand a colour difference when the tokens really differ.
+    if styles["menuToken"] != styles["panelToken"]:
+        assert styles["menuBg"] != styles["panelBg"], styles
+    assert styles["gap"] == "1px", styles
+    assert styles["padding"] == "4px", styles
+    assert styles["radius"] == "10px", styles
+    assert styles["border"] == "1px", styles
+    assert styles["shadow"] != "none", styles
+    # The rows are flat: no per-button border and a transparent fill.
+    assert styles["buttonBorderTop"] == "0px", styles
+    assert styles["buttonBg"] == "rgba(0, 0, 0, 0)", styles
+
+    assert_no_browser_errors(browser)
+
+
+# --- scenario 9: waypoint panel collapse and live run progress ----------
+
+
+def test_waypoint_panel_collapse_and_live_run_progress(app):
+    browser = app.browser
+    open_app(browser, app.url)
+
+    # A run needs a device position to start from.
+    browser.click(".location-actions button", index=0)
+    browser.wait("state.devicePosition !== null", 10000)
+    browser.wait("typeof map !== 'undefined' && map && !map._animatingZoom", 5000)
+
+    _add_waypoints_via_draw(browser, [(0.45, 0.25), (0.65, 0.45)])
+
+    # Expanded by default: header, list and action row all show.
+    panel = browser.eval(
+        "(() => ({"
+        " aria: document.querySelector('.map-waypoint-toggle')"
+        "   .getAttribute('aria-expanded'),"
+        " toggle: document.querySelector('.map-waypoint-toggle').textContent,"
+        " header: document.querySelector('.map-waypoint-header') !== null,"
+        " list: document.querySelector('.map-waypoint-list') !== null,"
+        " actions: document.querySelector('.map-route-actions') !== null,"
+        " rows: document.querySelectorAll('.map-waypoint-item').length}))()"
+    )
+    assert panel == {
+        "aria": "true",
+        "toggle": "\u25be",
+        "header": True,
+        "list": True,
+        "actions": True,
+        "rows": 2,
+    }, panel
+
+    # Collapsing hides only the list; the header and the action row stay.
+    browser.click(".map-waypoint-toggle")
+    browser.wait(
+        "document.querySelector('.map-waypoint-toggle')"
+        ".getAttribute('aria-expanded') === 'false'"
+    )
+    collapsed = browser.eval(
+        "(() => ({"
+        " toggle: document.querySelector('.map-waypoint-toggle').textContent,"
+        " header: document.querySelector('.map-waypoint-header') !== null,"
+        " list: document.querySelector('.map-waypoint-list') !== null,"
+        " actions: document.querySelector('.map-route-actions') !== null}))()"
+    )
+    assert collapsed == {
+        "toggle": "\u25b8",
+        "header": True,
+        "list": False,
+        "actions": True,
+    }, collapsed
+
+    # Expanding brings every row back.
+    browser.click(".map-waypoint-toggle")
+    browser.wait("document.querySelector('.map-waypoint-list') !== null")
+    assert browser.eval(
+        "document.querySelector('.map-waypoint-toggle')"
+        ".getAttribute('aria-expanded')"
+    ) == "true"
+    assert browser.eval(
+        "document.querySelectorAll('.map-waypoint-item').length"
+    ) == 2
+
+    # Starting the run marks the panel live and the leg being walked.
+    browser.click("#movement-start-button")
+    browser.wait(
+        "document.getElementById('movement-status').textContent"
+        ".indexOf('Running') >= 0",
+        10000,
+    )
+    browser.wait(
+        "document.querySelector('.map-route-control')"
+        ".classList.contains('simulating')",
+        5000,
+    )
+    live = browser.eval(
+        "(() => {"
+        " const dot = document.querySelector('.route-live-dot');"
+        " return {"
+        "  dot: dot !== null,"
+        "  dotWidth: dot ? dot.getBoundingClientRect().width : 0,"
+        "  title: document.querySelector('.map-waypoint-title').textContent,"
+        "  active: Array.from(document.querySelectorAll('.map-waypoint-item'))"
+        "    .map(i => i.classList.contains('active-target'))};"
+        "})()"
+    )
+    assert live["dot"] is True and live["dotWidth"] > 0, live
+    assert live["title"] == "Moving: Start \u2192 #1", live
+    assert live["active"] == [True, False], live
+
+    # Space pauses the run: the panel turns to the paused state and the
+    # header names the paused leg.
+    browser.eval("document.activeElement && document.activeElement.blur(); true")
+    browser.key(" ", "Space", vk=32)
+    browser.wait(
+        "document.querySelector('.map-route-control').classList.contains('paused')",
+        10000,
+    )
+    paused = browser.eval(
+        "(() => ({"
+        " title: document.querySelector('.map-waypoint-title').textContent,"
+        " simulating: document.querySelector('.map-route-control')"
+        "   .classList.contains('simulating')}))()"
+    )
+    assert paused["title"] == "Paused: Start \u2192 #1", paused
+    assert paused["simulating"] is True, paused
+
+    # Stopping clears the live marking and the pulse dot.
+    browser.click("#movement-stop-button")
+    browser.wait(
+        "document.getElementById('movement-status').textContent"
+        ".indexOf('Stopped') >= 0",
+        10000,
+    )
+    assert browser.eval(
+        "document.querySelector('.map-route-control')"
+        ".classList.contains('simulating')"
+    ) is False
+    assert browser.eval("document.querySelector('.route-live-dot') === null") is True
+
+    assert_no_browser_errors(browser)
+
+
+# --- scenario 10: reverse-geocoded place names --------------------------
+
+
+def test_reverse_geocoded_place_names_on_pins_and_waypoints(app):
+    browser = app.browser
+    open_app(browser, app.url)
+
+    # An empty spot near the map's top edge (the world view's marker-free
+    # band) drops a pin whose place name resolves in the background.
+    rect = map_rect(browser)
+    browser.mouse_click(rect["left"] + rect["width"] * 0.5, rect["top"] + 40)
+    browser.wait("state.searchPin !== null")
+    browser.wait(
+        "state.searchPin.name !== null && state.searchPin.name !== undefined",
+        8000,
+    )
+    name = browser.eval("state.searchPin.name")
+    assert name and name != "Pinned point", name
+
+    # The pin popup and the add form both show the resolved name.
+    browser.click(".search-pin")
+    browser.wait("document.querySelector('.leaflet-popup-content-wrapper') !== null")
+    browser.sleep(300)
+    assert browser.eval(
+        "document.querySelector('.popup-title').textContent"
+    ) == name
+    assert browser.eval("document.getElementById('name').value") == name
+
+    # Adding the pin as a waypoint keeps the name in the floating list
+    # and in the destination hint instead of bare coordinates.
+    labels = browser.eval(
+        "Array.from(document.querySelectorAll('.popup-actions button'))"
+        ".map(b => b.textContent)"
+    )
+    browser.click(".popup-actions button", index=labels.index("+ Waypoint"))
+    browser.wait("state.runWaypoints.length === 1")
+    browser.wait("document.querySelector('.map-waypoint-list') !== null")
+    browser.wait(
+        "state.runWaypoints[0].name !== undefined && "
+        "state.runWaypoints[0].name !== 'pinned point'",
+        8000,
+    )
+    assert browser.eval(
+        "document.querySelector('.map-waypoint-item .waypoint-coords')"
+        ".textContent"
+    ) == name
+    assert browser.eval(
+        "document.getElementById('movement-dest').textContent"
+    ) == "Destination: " + name
 
     assert_no_browser_errors(browser)
