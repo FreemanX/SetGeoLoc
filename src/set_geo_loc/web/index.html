@@ -31,7 +31,10 @@
         <h2 class="panel-title">Find a place</h2>
         <form id="search-form">
           <div class="form-row">
-            <input id="search-input" type="text" placeholder="Search a place or paste lat, lon" autocomplete="off">
+            <div class="input-clear-wrap">
+              <input id="search-input" type="text" placeholder="Search a place or paste lat, lon" autocomplete="off">
+              <button type="button" id="search-clear" class="input-clear hidden" aria-label="Clear search" data-view-only="true">×</button>
+            </div>
           </div>
           <select id="search-results" class="search-results hidden"></select>
           <div class="form-row form-row-pair">
@@ -45,9 +48,22 @@
             <input id="name" type="text" placeholder="Name (e.g. Tokyo Office)" autocomplete="off">
           </div>
           <div class="form-row">
+            <input id="add-tags" type="text" placeholder="Tags (comma-separated, optional)" autocomplete="off">
+          </div>
+          <div class="form-row">
             <button id="add-button" type="submit" class="primary wide">Add location</button>
           </div>
         </form>
+        <div id="history-section" class="history-section hidden">
+          <div class="history-header">
+            <span class="field-label">Recent</span>
+            <button id="clear-history" type="button" class="link-button">Clear</button>
+          </div>
+          <div class="history-row">
+            <select id="history-select"></select>
+            <button id="history-go" type="button" data-needs-device="true">Go</button>
+          </div>
+        </div>
       </section>
 
       <section class="panel movement-panel">
@@ -153,7 +169,11 @@
         </div>
       </div>
       <input type="file" id="locations-file-input" accept=".json,application/json" class="hidden">
-      <input id="location-filter" type="text" placeholder="Filter by name or timezone" autocomplete="off">
+      <div class="input-clear-wrap">
+        <input id="location-filter" type="text" placeholder="Filter by name, timezone or tag" autocomplete="off">
+        <button type="button" id="filter-clear" class="input-clear hidden" aria-label="Clear filter" data-view-only="true">×</button>
+      </div>
+      <div id="tag-filter-bar" class="tag-filter-bar hidden"></div>
       <div class="table-scroll">
         <table class="location-table">
           <thead>

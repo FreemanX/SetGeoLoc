@@ -366,6 +366,7 @@ def test_edit_mode_renders_inputs_and_save_cancel():
     result = run_app_js(statements)
     assert result["inputs"] == [
         ["name", "Home"],
+        ["tags", ""],
         ["latitude", "35.68"],
         ["longitude", "139.76"],
     ]
@@ -395,6 +396,7 @@ def test_open_row_menu_lists_edit_and_remove():
         "Set as destination",
         "Add as waypoint",
         "Edit",
+        "Copy coordinates",
         "Remove",
     ]
     assert result["left"] == "8px" and result["top"] == "28px"
@@ -2520,6 +2522,7 @@ def test_filter_and_sort_query_from_the_first_page():
         js_page(PAGER_ELEMENTS)
         + QUERY_API_STUB
         + QUERY_MAP_STUBS
+        + "FILTER_DEBOUNCE_MS = 0;\n"
         + "state.page = 3;\n"
         + "byId('location-filter').value = 'tokyo';\n"
         + "onLocationFilterInput();\n"
@@ -2549,6 +2552,7 @@ def test_view_only_reloads_skip_the_full_map_list():
         js_page(PAGER_ELEMENTS)
         + QUERY_API_STUB
         + QUERY_MAP_STUBS
+        + "FILTER_DEBOUNCE_MS = 0;\n"
         + "reloadLocations();\n"
         + "setTimeout(function () {\n"
         + "  const afterLoad = mapListCalls;\n"
@@ -3615,3 +3619,660 @@ def test_store_change_reloads_routes():
     result = run_app_js(statements)
     assert result["eventCalls"] == ["locations", "routes"]
     assert result["watchCalls"] == ["locations", "routes"]
+
+
+# --- Section 3B: favorites, tags, history, quick row UX ----------------
+
+# The favorites star, tag pills and filter chips, the recent-applied
+# history dropdown, the UTC offset, the row-menu copy action, the
+# debounced filter and the input clear (×) buttons.
+
+TAG_BAR_ELEMENTS = (
+    "'tag-filter-bar': el({appendChild: function (n) {\n"
+    "  this.childNodes.push(n); }})"
+)
+
+HISTORY_ELEMENTS = (
+    "'history-section': el(),\n"
+    "  'history-select': (function () {\n"
+    "    const s = el({appendChild: function (n) {\n"
+    "      this.childNodes.push(n); }});\n"
+    "    Object.defineProperty(s, 'textContent', {\n"
+    "      get: function () { return ''; },\n"
+    "      set: function () { s.childNodes.length = 0; }});\n"
+    "    return s; })()"
+)
+
+# A query stub that records all eight arguments, so tag/favorites
+# filters can be asserted on.
+QUERY_API_STUB_8 = (
+    "const queries = [];\n"
+    "window.pywebview = {api: {\n"
+    "  query_locations: function (filter, sortKey, ascending, page, size,\n"
+    "                              tag, favOnly, favFirst) {\n"
+    "    queries.push([filter, sortKey, ascending, page, size, tag,\n"
+    "      favOnly, favFirst]);\n"
+    "    return Promise.resolve({ok: true, data: {\n"
+    "      items: [], total: 0, page: 1, page_size: size,\n"
+    "      total_pages: 1}});\n"
+    "  },\n"
+    "  list_locations: function () {\n"
+    "    return Promise.resolve({ok: true, data: []});\n"
+    "  }}};\n"
+)
+
+
+def test_index_has_favorites_tags_history_and_clear_controls():
+    html = (WEB_DIR / "index.html").read_text(encoding="utf-8")
+    assert 'id="add-tags"' in html
+    assert 'placeholder="Tags (comma-separated, optional)"' in html
+    assert 'id="tag-filter-bar" class="tag-filter-bar hidden"' in html
+    assert 'id="history-section" class="history-section hidden"' in html
+    assert 'id="history-select"' in html
+    assert 'id="history-go" type="button" data-needs-device="true">Go</button>' in html
+    assert 'id="clear-history" type="button" class="link-button">Clear</button>' in html
+    assert 'id="search-clear"' in html and 'id="filter-clear"' in html
+    assert 'class="input-clear-wrap"' in html
+    assert 'aria-label="Clear search"' in html
+    assert 'aria-label="Clear filter"' in html
+    # The filter, its chip bar and the table stay in that order.
+    assert html.index('id="location-filter"') < html.index('id="tag-filter-bar"')
+    assert html.index('id="tag-filter-bar"') < html.index('class="table-scroll"')
+
+
+def test_style_has_favorites_tags_history_rules():
+    css = (WEB_DIR / "style.css").read_text(encoding="utf-8")
+    for rule in (
+        ".input-clear-wrap {",
+        ".input-clear {",
+        ".fav-toggle {",
+        ".location-tags {",
+        ".tag-pill {",
+        ".tag-filter-bar {",
+        ".filter-chip {",
+        ".history-section {",
+        ".history-row {",
+        ".link-button {",
+        ".tz-offset {",
+    ):
+        assert rule in css, rule
+
+
+def test_new_controls_are_wired_in_init():
+    js = read_app_js()
+    wiring = js[js.index("function init()"):]
+    for needle in (
+        "byId('filter-clear').addEventListener('click', onFilterClearClick)",
+        "byId('tag-filter-bar').addEventListener('click', onTagFilterBarClick)",
+        "byId('history-go').addEventListener('click', onHistoryGoClick)",
+        "byId('clear-history').addEventListener('click', onClearHistoryClick)",
+        "byId('search-clear').addEventListener('click', onSearchClearClick)",
+        "byId('search-input').addEventListener('input', onSearchInput)",
+        "reloadTags()",
+        "reloadHistory()",
+    ):
+        assert needle in wiring, needle
+
+
+def test_render_tag_filter_bar_lists_favorites_and_tags():
+    statements = (
+        js_page(TAG_BAR_ELEMENTS)
+        + "state.allTags = ['home', 'work'];\n"
+        + "state.totalLocations = 2;\n"
+        + "state.favoritesOnly = true;\n"
+        + "state.activeTag = 'work';\n"
+        + "renderTagFilterBar();\n"
+        + "const chips = byId('tag-filter-bar').childNodes.map(function (n) {\n"
+        + "  return [n.textContent,\n"
+        + "    n.dataset.filter || n.dataset.action || n.dataset.tag,\n"
+        + "    n.className]; });\n"
+        + "console.log(JSON.stringify({chips: chips}));"
+    )
+    result = run_app_js(statements)
+    assert result["chips"] == [
+        ["★ Favorites", "favorites", "filter-chip active"],
+        ["Pin ★ first", "favorites-first", "filter-chip"],
+        ["home", "home", "filter-chip tag-chip"],
+        ["work", "work", "filter-chip tag-chip active"],
+    ]
+
+
+def test_render_tag_filter_bar_hides_when_empty():
+    statements = (
+        js_page(TAG_BAR_ELEMENTS)
+        + "state.allTags = [];\n"
+        + "state.totalLocations = 0;\n"
+        + "state.locations = [];\n"
+        + "renderTagFilterBar();\n"
+        + "console.log(JSON.stringify({\n"
+        + "  count: byId('tag-filter-bar').childNodes.length}));"
+    )
+    assert run_app_js(statements) == {"count": 0}
+
+
+def test_favorites_and_pin_first_chips_toggle_and_query():
+    statements = (
+        js_page(PAGER_ELEMENTS)
+        + QUERY_API_STUB_8
+        + QUERY_MAP_STUBS
+        + "global.localStorage = {\n"
+        + "  data: {}, getItem: function (k) { return this.data[k] || null; },\n"
+        + "  setItem: function (k, v) { this.data[k] = v; }};\n"
+        + "const favChip = {dataset: {filter: 'favorites'}};\n"
+        + "const pinChip = {dataset: {action: 'favorites-first'}};\n"
+        + "onTagFilterBarClick({target: {closest: function () {\n"
+        + "  return favChip; }}});\n"
+        + "setTimeout(function () {\n"
+        + "  onTagFilterBarClick({target: {closest: function () {\n"
+        + "    return pinChip; }}});\n"
+        + "  setTimeout(function () {\n"
+        + "    console.log(JSON.stringify({\n"
+        + "      favoritesOnly: state.favoritesOnly,\n"
+        + "      favoritesFirst: state.favoritesFirst,\n"
+        + "      queries: queries,\n"
+        + "      prefs: JSON.parse(localStorage.data['set-geo-loc-prefs'])}));\n"
+        + "  }, 0);\n"
+        + "}, 0);"
+    )
+    result = run_app_js(statements)
+    assert result["favoritesOnly"] is True
+    assert result["favoritesFirst"] is True
+    assert result["queries"][0][5:] == ["", True, False]
+    assert result["queries"][1][5:] == ["", True, True]
+    assert result["prefs"]["favoritesFirst"] is True
+
+
+def test_tag_chip_toggles_active_tag_and_queries():
+    statements = (
+        js_page(PAGER_ELEMENTS)
+        + QUERY_API_STUB_8
+        + QUERY_MAP_STUBS
+        + "const chip = {dataset: {tag: 'work'}};\n"
+        + "onTagFilterBarClick({target: {closest: function () {\n"
+        + "  return chip; }}});\n"
+        + "const first = state.activeTag;\n"
+        + "onTagFilterBarClick({target: {closest: function () {\n"
+        + "  return chip; }}});\n"
+        + "console.log(JSON.stringify({first: first, second: state.activeTag,\n"
+        + "  queries: queries.map(function (q) { return q[5]; })}));"
+    )
+    result = run_app_js(statements)
+    assert result["first"] == "work"
+    assert result["second"] == ""
+    assert result["queries"] == ["work", ""]
+
+
+def test_toggle_tag_sets_and_clears_the_active_tag():
+    statements = (
+        js_page(PAGER_ELEMENTS)
+        + QUERY_API_STUB_8
+        + QUERY_MAP_STUBS
+        + "toggleTag('home');\n"
+        + "const on = state.activeTag;\n"
+        + "toggleTag('home');\n"
+        + "console.log(JSON.stringify({on: on, off: state.activeTag}));"
+    )
+    result = run_app_js(statements)
+    assert result == {"on": "home", "off": ""}
+
+
+def test_client_side_filter_honors_tags_and_favorites():
+    statements = (
+        js_page(TABLE_STUB + ",\n  'location-filter': el()")
+        + "state.locations = [\n"
+        + "  {id: 'a', name: 'Alpha', timezone: 'X', favorite: true,\n"
+        + "    utc_offset_minutes: 0, tags: ['work']},\n"
+        + "  {id: 'b', name: 'Beta', timezone: 'X', favorite: false,\n"
+        + "    utc_offset_minutes: 0, tags: ['home']},\n"
+        + "];\n"
+        + "function rowIds() {\n"
+        + "  return byId('location-table').rows.map(function (r) {\n"
+        + "    return r.dataset.id; });\n"
+        + "}\n"
+        + "state.activeTag = 'work';\n"
+        + "renderLocations();\n"
+        + "const byTag = rowIds();\n"
+        + "state.activeTag = '';\n"
+        + "state.favoritesOnly = true;\n"
+        + "renderLocations();\n"
+        + "const byFav = rowIds();\n"
+        + "state.favoritesOnly = false;\n"
+        + "state.favoritesFirst = true;\n"
+        + "renderLocations();\n"
+        + "const ordered = rowIds();\n"
+        + "state.favoritesFirst = false;\n"
+        + "byId('location-filter').value = 'hom';\n"
+        + "renderLocations();\n"
+        + "console.log(JSON.stringify({byTag: byTag, byFav: byFav,\n"
+        + "  ordered: ordered, byTagText: rowIds()}));"
+    )
+    result = run_app_js(statements)
+    assert result["byTag"] == ["a"]
+    assert result["byFav"] == ["a"]
+    assert result["ordered"] == ["a", "b"]
+    assert result["byTagText"] == ["b"]
+
+
+def test_empty_table_message_for_tag_and_favorites_filters():
+    statements = (
+        js_page()
+        + "state.locations = [];\n"
+        + "state.activeTag = 'work';\n"
+        + "renderLocations();\n"
+        + "const byTag = byId('no-locations').textContent;\n"
+        + "state.activeTag = '';\n"
+        + "state.favoritesOnly = true;\n"
+        + "renderLocations();\n"
+        + "console.log(JSON.stringify({byTag: byTag,\n"
+        + "  byFav: byId('no-locations').textContent}));"
+    )
+    result = run_app_js(statements)
+    assert result == {
+        "byTag": "No matching locations.",
+        "byFav": "No matching locations.",
+    }
+
+
+def test_location_row_renders_star_and_tag_pills():
+    statements = (
+        js_page(TABLE_STUB)
+        + CREATED_COLLECTOR
+        + "state.locations = [{id: 'a', name: 'Home', latitude: 1,\n"
+        + "  longitude: 2, utc_offset_minutes: 540, timezone: 'Asia/Tokyo',\n"
+        + "  favorite: true, tags: ['work', 'home']}];\n"
+        + "renderLocations();\n"
+        + "const star = created.filter(function (n) {\n"
+        + "  return n.className && n.className.indexOf('fav-toggle') >= 0;\n"
+        + "})[0];\n"
+        + "const pills = created.filter(function (n) {\n"
+        + "  return n.className && n.className.indexOf('tag-pill') >= 0;\n"
+        + "});\n"
+        + "console.log(JSON.stringify({\n"
+        + "  star: [star.textContent, star.className, star.title],\n"
+        + "  pills: pills.map(function (n) { return n.textContent; })}));"
+    )
+    result = run_app_js(statements)
+    assert result["star"] == ["★", "fav-toggle active", "Remove from favorites"]
+    assert result["pills"] == ["work", "home"]
+
+
+def test_toggle_favorite_calls_set_favorite_and_reloads():
+    statements = (
+        js_page(TABLE_STUB + ",\n  'location-filter': el(),\n  "
+                + PAGER_ELEMENTS)
+        + QUERY_MAP_STUBS
+        + "const calls = [];\n"
+        + "window.pywebview = {api: {\n"
+        + "  set_favorite: function (id, fav) {\n"
+        + "    calls.push([id, fav]);\n"
+        + "    return Promise.resolve({ok: true, data: {id: id}});\n"
+        + "  },\n"
+        + "  list_locations: function () {\n"
+        + "    return Promise.resolve({ok: true, data: []});\n"
+        + "  }}};\n"
+        + "toggleFavorite({id: 'loc-1', name: 'Home', favorite: false});\n"
+        + "setTimeout(function () {\n"
+        + "  toggleFavorite({id: 'loc-2', name: 'Work', favorite: true});\n"
+        + "  setTimeout(function () {\n"
+        + "    console.log(JSON.stringify({calls: calls,\n"
+        + "      status: logLatest()}));\n"
+        + "  }, 0);\n"
+        + "}, 0);"
+    )
+    result = run_app_js(statements)
+    assert result["calls"] == [["loc-1", True], ["loc-2", False]]
+    assert result["status"] == "Removed from favorites."
+
+
+def test_add_location_passes_tags_when_present_and_clears_them():
+    statements = (
+        js_page("'name': el({value: 'Home'}), "
+                "'add-tags': el({value: 'work, home'})")
+        + "state.searchPin = {name: null, latitude: 35.5, longitude: 139.5};\n"
+        + "const saved = [];\n"
+        + "window.pywebview = {api: {\n"
+        + "  add_location: function () {\n"
+        + "    saved.push(Array.prototype.slice.call(arguments));\n"
+        + "    return Promise.resolve({ok: true, data: {id: 'loc-1'}});\n"
+        + "  },\n"
+        + "  list_locations: function () {\n"
+        + "    return Promise.resolve({ok: true, data: []});\n"
+        + "  }}};\n"
+        + "addLocation({preventDefault: function () {}});\n"
+        + "setTimeout(function () {\n"
+        + "  console.log(JSON.stringify({saved: saved,\n"
+        + "    tags: byId('add-tags').value}));\n"
+        + "}, 0);"
+    )
+    result = run_app_js(statements)
+    assert result["saved"] == [["Home", "35.5", "139.5", "work, home"]]
+    assert result["tags"] == ""
+
+
+def test_add_location_omits_tags_when_empty():
+    statements = (
+        js_page("'name': el({value: 'Home'})")
+        + "state.searchPin = {name: null, latitude: 35.5, longitude: 139.5};\n"
+        + "const saved = [];\n"
+        + "window.pywebview = {api: {\n"
+        + "  add_location: function () {\n"
+        + "    saved.push(Array.prototype.slice.call(arguments));\n"
+        + "    return Promise.resolve({ok: true, data: {id: 'loc-1'}});\n"
+        + "  },\n"
+        + "  list_locations: function () {\n"
+        + "    return Promise.resolve({ok: true, data: []});\n"
+        + "  }}};\n"
+        + "addLocation({preventDefault: function () {}});\n"
+        + "setTimeout(function () {\n"
+        + "  console.log(JSON.stringify({saved: saved}));\n"
+        + "}, 0);"
+    )
+    assert run_app_js(statements)["saved"] == [["Home", "35.5", "139.5"]]
+
+
+def test_save_edit_passes_tags_when_present():
+    statements = (
+        js_page()
+        + "const calls = [];\n"
+        + "window.pywebview = {api: {\n"
+        + "  update_location: function () {\n"
+        + "    calls.push(Array.prototype.slice.call(arguments));\n"
+        + "    return Promise.resolve({ok: true});\n"
+        + "  },\n"
+        + "  list_locations: function () {\n"
+        + "    return Promise.resolve({ok: true, data: []});\n"
+        + "  }}};\n"
+        + "saveEdit({name: {value: 'Home'}, latitude: {value: '35.6'},\n"
+        + "  longitude: {value: '139.7'}, tags: {value: 'work, home'}},\n"
+        + "  {id: 'loc-1', name: 'Home'});\n"
+        + "setTimeout(function () {\n"
+        + "  console.log(JSON.stringify({calls: calls}));\n"
+        + "}, 0);"
+    )
+    result = run_app_js(statements)
+    assert result["calls"] == [
+        ["loc-1", "Home", 35.6, 139.7, "work, home"]
+    ]
+
+
+def test_reload_tags_stores_tags_and_renders_the_bar():
+    statements = (
+        js_page(TAG_BAR_ELEMENTS)
+        + "window.pywebview = {api: {list_tags: function () {\n"
+        + "  return Promise.resolve({ok: true, data: ['home', 'work']});\n"
+        + "}}};\n"
+        + "reloadTags();\n"
+        + "setTimeout(function () {\n"
+        + "  console.log(JSON.stringify({allTags: state.allTags,\n"
+        + "    chips: byId('tag-filter-bar').childNodes.map(function (n) {\n"
+        + "      return n.textContent; })}));\n"
+        + "}, 0);"
+    )
+    result = run_app_js(statements)
+    assert result["allTags"] == ["home", "work"]
+    assert result["chips"] == ["★ Favorites", "Pin ★ first", "home", "work"]
+
+
+def test_reload_tags_without_the_api_is_a_noop():
+    statements = (
+        js_page()
+        + "state.allTags = ['kept'];\n"
+        + "reloadTags();\n"
+        + "console.log(JSON.stringify({allTags: state.allTags}));"
+    )
+    assert run_app_js(statements) == {"allTags": ["kept"]}
+
+
+def test_apply_prefs_restores_favorites_first():
+    statements = (
+        js_page()
+        + "global.localStorage = {data: {},\n"
+        + "  getItem: function (k) { return this.data[k] || null; },\n"
+        + "  setItem: function (k, v) { this.data[k] = v; }};\n"
+        + "localStorage.setItem('set-geo-loc-prefs',\n"
+        + "  JSON.stringify({favoritesFirst: true}));\n"
+        + "applyPrefs();\n"
+        + "console.log(JSON.stringify({favoritesFirst: state.favoritesFirst}));"
+    )
+    assert run_app_js(statements) == {"favoritesFirst": True}
+
+
+def test_reload_history_renders_options_and_hides_when_empty():
+    statements = (
+        js_page(HISTORY_ELEMENTS)
+        + "const histories = [\n"
+        + "  {id: 'h1', name: 'Home', latitude: 35.5, longitude: 139.5},\n"
+        + "  {id: 'h2', name: '35.0000, 139.0000', latitude: 35,\n"
+        + "    longitude: 139}];\n"
+        + "window.pywebview = {api: {list_history: function () {\n"
+        + "  return Promise.resolve({ok: true, data: histories});\n"
+        + "}}};\n"
+        + "reloadHistory();\n"
+        + "setTimeout(function () {\n"
+        + "  const options = byId('history-select').childNodes.map(\n"
+        + "    function (n) { return n.textContent; });\n"
+        + "  window.pywebview.api.list_history = function () {\n"
+        + "    return Promise.resolve({ok: true, data: []});\n"
+        + "  };\n"
+        + "  reloadHistory();\n"
+        + "  setTimeout(function () {\n"
+        + "    console.log(JSON.stringify({options: options,\n"
+        + "      count: byId('history-select').childNodes.length}));\n"
+        + "  }, 0);\n"
+        + "}, 0);"
+    )
+    result = run_app_js(statements)
+    assert result["options"] == [
+        "Home (35.5000, 139.5000)",
+        "35.0000, 139.0000",
+    ]
+    assert result["count"] == 0
+
+
+def test_history_go_sends_the_selected_point():
+    statements = (
+        js_page(HISTORY_ELEMENTS)
+        + "state.devices = [{name: 'test device', udid: 'u'}];\n"
+        + "state.selectedUdid = 'u';\n"
+        + "state.history = [{id: 'h1', name: 'Home', latitude: 35.5,\n"
+        + "  longitude: 139.5}];\n"
+        + "byId('history-select').value = '0';\n"
+        + "const sent = [];\n"
+        + "window.pywebview = {api: {\n"
+        + "  set_coordinates: function () {\n"
+        + "    sent.push(Array.prototype.slice.call(arguments));\n"
+        + "    return Promise.resolve({ok: true});\n"
+        + "  },\n"
+        + "  device_position: function () {\n"
+        + "    return Promise.resolve({ok: true, data: null});\n"
+        + "  },\n"
+        + "  list_history: function () {\n"
+        + "    return Promise.resolve({ok: true, data: []});\n"
+        + "  },\n"
+        + "  list_locations: function () {\n"
+        + "    return Promise.resolve({ok: true, data: []});\n"
+        + "  }}};\n"
+        + "onHistoryGoClick();\n"
+        + "setTimeout(function () {\n"
+        + "  console.log(JSON.stringify({sent: sent, status: logLatest()}));\n"
+        + "}, 0);"
+    )
+    result = run_app_js(statements)
+    assert result["sent"] == [["u", "35.5", "139.5", "Home"]]
+    assert result["status"] == "Sent 35.5000, 139.5000 to test device."
+
+
+def test_clear_history_empties_the_section():
+    statements = (
+        js_page(HISTORY_ELEMENTS)
+        + "state.history = [{id: 'h1', name: 'Home', latitude: 1,\n"
+        + "  longitude: 2}];\n"
+        + "let cleared = false;\n"
+        + "window.pywebview = {api: {clear_history: function () {\n"
+        + "  cleared = true; return Promise.resolve({ok: true});\n"
+        + "}}};\n"
+        + "onClearHistoryClick();\n"
+        + "setTimeout(function () {\n"
+        + "  console.log(JSON.stringify({cleared: cleared,\n"
+        + "    history: state.history, status: logLatest()}));\n"
+        + "}, 0);"
+    )
+    result = run_app_js(statements)
+    assert result["cleared"] is True
+    assert result["history"] == []
+    assert result["status"] == "Cleared recent history."
+
+
+def test_go_to_passes_the_search_pin_label_when_named():
+    statements = (
+        js_page()
+        + GO_TO_STUBS
+        + "state.searchPin = {name: 'Tokyo Tower', latitude: 35.5,\n"
+        + "  longitude: 139.5};\n"
+        + "goTo();\n"
+        + "setTimeout(function () {\n"
+        + "  console.log(JSON.stringify({sent: sent}));\n"
+        + "}, 0);"
+    )
+    result = run_app_js(statements)
+    assert result["sent"] == [["u", "35.5", "139.5", "Tokyo Tower"]]
+
+
+def test_fmt_utc_offset_formats():
+    statements = (
+        js_page()
+        + "console.log(JSON.stringify([\n"
+        + "  fmtUtcOffset(540), fmtUtcOffset(-300), fmtUtcOffset(330),\n"
+        + "  fmtUtcOffset(0), fmtUtcOffset(null), fmtUtcOffset(undefined),\n"
+        + "  fmtUtcOffset(-330)]));"
+    )
+    assert run_app_js(statements) == [
+        "UTC+9", "UTC-5", "UTC+5:30", "UTC+0", "", "", "UTC-5:30",
+    ]
+
+
+def test_copy_coordinates_menu_action_copies_and_logs():
+    statements = (
+        js_page()
+        + "const created = [];\n"
+        + "document.createElement = function (tag) {\n"
+        + "  const n = el();\n"
+        + "  n.tag = tag; n.handlers = {};\n"
+        + "  n.addEventListener = function (type, fn) {\n"
+        + "    n.handlers[type] = fn; };\n"
+        + "  n.appendChild = function (c) { n.childNodes.push(c); };\n"
+        + "  created.push(n); return n;\n"
+        + "};\n"
+        + "document.body = el({appendChild: function (n) {\n"
+        + "  this.childNodes.push(n); },\n"
+        + "  removeChild: function (n) {\n"
+        + "    const i = this.childNodes.indexOf(n);\n"
+        + "    if (i >= 0) this.childNodes.splice(i, 1); }});\n"
+        + "const execCalls = [];\n"
+        + "document.execCommand = function (cmd) {\n"
+        + "  execCalls.push(cmd); return true; };\n"
+        + "openRowMenu(el(), {id: 'loc-1', name: 'Home', latitude: 35.5,\n"
+        + "  longitude: 139.5});\n"
+        + "const menu = document.body.childNodes[0];\n"
+        + "const copyButton = menu.childNodes.filter(function (n) {\n"
+        + "  return n.textContent === 'Copy coordinates'; })[0];\n"
+        + "copyButton.handlers.click();\n"
+        + "setTimeout(function () {\n"
+        + "  const area = created.filter(function (n) {\n"
+        + "    return n.tag === 'textarea'; })[0];\n"
+        + "  console.log(JSON.stringify({text: area ? area.value : null,\n"
+        + "    exec: execCalls, status: logLatest(),\n"
+        + "    open: rowMenu !== null}));\n"
+        + "}, 0);"
+    )
+    result = run_app_js(statements)
+    assert result["text"] == "35.500000, 139.500000"
+    assert result["exec"] == ["copy"]
+    assert result["status"] == (
+        "Copied coordinates: 35.500000, 139.500000")
+    assert result["open"] is False
+
+
+def test_filter_debounce_coalesces_rapid_keystrokes():
+    statements = (
+        js_page(PAGER_ELEMENTS)
+        + QUERY_API_STUB_8
+        + QUERY_MAP_STUBS
+        + "byId('location-filter').value = 't';\n"
+        + "onLocationFilterInput();\n"
+        + "byId('location-filter').value = 'to';\n"
+        + "onLocationFilterInput();\n"
+        + "byId('location-filter').value = 'tok';\n"
+        + "onLocationFilterInput();\n"
+        + "setTimeout(function () {\n"
+        + "  console.log(JSON.stringify({queries: queries,\n"
+        + "    filter: state.filterText}));\n"
+        + "}, 250);"
+    )
+    result = run_app_js(statements)
+    assert len(result["queries"]) == 1
+    assert result["queries"][0][0] == "tok"
+    assert result["filter"] == "tok"
+
+
+def test_filter_clear_cancels_the_debounce_and_reloads():
+    statements = (
+        js_page(PAGER_ELEMENTS)
+        + QUERY_API_STUB_8
+        + QUERY_MAP_STUBS
+        + "byId('location-filter').value = 'tokyo';\n"
+        + "state.filterText = 'tokyo';\n"
+        + "state.page = 3;\n"
+        + "onLocationFilterInput();\n"
+        + "onFilterClearClick();\n"
+        + "setTimeout(function () {\n"
+        + "  console.log(JSON.stringify({\n"
+        + "    value: byId('location-filter').value,\n"
+        + "    filter: state.filterText, page: state.page,\n"
+        + "    queries: queries}));\n"
+        + "}, 250);"
+    )
+    result = run_app_js(statements)
+    assert result["value"] == ""
+    assert result["filter"] == ""
+    assert result["page"] == 1
+    assert result["queries"] == [["", None, True, 1, 25, "", False, False]]
+
+
+def test_search_clear_button_clears_the_pin_and_input():
+    statements = (
+        js_page("'search-input': el({value: 'Tokyo'}), 'name': el()")
+        + "const clears = [];\n"
+        + "elements['search-clear'] = el({classList: {\n"
+        + "  add: function (c) { clears.push('+' + c); },\n"
+        + "  remove: function (c) { clears.push('-' + c); },\n"
+        + "  toggle: function () {}}});\n"
+        + "state.searchPin = {name: 'Tokyo', latitude: 35, longitude: 139};\n"
+        + "state.searchResults = [{name: 'Tokyo'}];\n"
+        + "onSearchClearClick();\n"
+        + "console.log(JSON.stringify({\n"
+        + "  input: byId('search-input').value, pin: state.searchPin,\n"
+        + "  results: state.searchResults, clears: clears}));"
+    )
+    result = run_app_js(statements)
+    assert result["input"] == ""
+    assert result["pin"] is None
+    assert result["results"] == []
+    assert result["clears"] == ["+hidden"]
+
+
+def test_search_input_toggles_the_clear_button():
+    statements = (
+        js_page("'search-input': el({value: 'a'})")
+        + "const clears = [];\n"
+        + "elements['search-clear'] = el({classList: {\n"
+        + "  add: function (c) { clears.push('+' + c); },\n"
+        + "  remove: function (c) { clears.push('-' + c); },\n"
+        + "  toggle: function (c, on) {\n"
+        + "    clears.push((on ? '+' : '-') + c); }}});\n"
+        + "onSearchInput();\n"
+        + "byId('search-input').value = '';\n"
+        + "onSearchInput();\n"
+        + "console.log(JSON.stringify({clears: clears}));"
+    )
+    assert run_app_js(statements) == {"clears": ["-hidden", "+hidden"]}

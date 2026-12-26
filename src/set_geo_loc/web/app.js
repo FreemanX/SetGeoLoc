@@ -113,6 +113,13 @@ function applyPrefs() {
     button.textContent = 'Show map';
     button.setAttribute('aria-expanded', 'false');
   }
+  state.favoritesFirst = prefs.favoritesFirst === true;
+  const favFirstToggle = document.querySelector
+    ? document.querySelector('[data-action="favorites-first"]') : null;
+  if (favFirstToggle && 'checked' in favFirstToggle) {
+    favFirstToggle.checked = state.favoritesFirst;
+  }
+  renderTagFilterBar();
 }
 
 function init() {
@@ -132,13 +139,18 @@ function init() {
   byId('clear-location').addEventListener('click', clearSimulatedLocation);
   byId('save-position').addEventListener('click', saveDevicePosition);
   byId('location-filter').addEventListener('input', onLocationFilterInput);
+  byId('filter-clear').addEventListener('click', onFilterClearClick);
+  byId('tag-filter-bar').addEventListener('click', onTagFilterBarClick);
+  byId('history-go').addEventListener('click', onHistoryGoClick);
+  byId('clear-history').addEventListener('click', onClearHistoryClick);
   byId('import-locations').addEventListener('click', onImportLocationsClick);
   byId('locations-file-input').addEventListener('change', onLocationsFileChosen);
   byId('export-locations').addEventListener('click', onExportLocationsClick);
   byId('page-prev').addEventListener('click', onPagePrevClick);
   byId('page-next').addEventListener('click', onPageNextClick);
   byId('page-size').addEventListener('change', onPageSizeChange);
-  byId('search-input').addEventListener('input', updateActionState);
+  byId('search-input').addEventListener('input', onSearchInput);
+  byId('search-clear').addEventListener('click', onSearchClearClick);
   byId('movement-dest-button').addEventListener('click', onDestinationToggle);
   byId('movement-add-waypoint-button').addEventListener('click',
     onAddWaypointClick);
@@ -191,6 +203,8 @@ function init() {
   // map should be usable right away. refreshDevicePosition still needs
   // the scan's selected device, so it stays chained after it.
   reloadLocations();
+  reloadTags();
+  reloadHistory();
   reloadRoutes();
   scanDevices().then(refreshDevicePosition);
 }

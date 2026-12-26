@@ -813,8 +813,166 @@ tr.location.editing {
   pointer-events: none;
 }
 
-#location-filter {
-  margin-bottom: 8px;
+/* An input with a clear (×) button that appears while it holds text. */
+.input-clear-wrap {
+  position: relative;
+}
+
+.input-clear-wrap input {
+  margin: 0;
+  padding-right: 26px;
+}
+
+.input-clear {
+  position: absolute;
+  top: 50%;
+  right: 4px;
+  transform: translateY(-50%);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 14px;
+  line-height: 1;
+}
+
+.input-clear:hover:not(:disabled) {
+  background: var(--row-hover);
+  color: var(--text);
+}
+
+/* --- favorites and tags ----------------------------------------------- */
+
+/* The star beside a name: hollow when not a favorite, filled when it is. */
+.fav-toggle {
+  margin-left: 6px;
+  padding: 0 2px;
+  border: 0;
+  background: none;
+  color: var(--text-secondary);
+  font-size: 13px;
+  line-height: 1;
+  vertical-align: middle;
+}
+
+.fav-toggle:hover:not(:disabled) {
+  border: 0;
+  color: var(--accent);
+}
+
+.fav-toggle.active {
+  color: var(--accent);
+}
+
+/* Compact tag badges under a name; each filters the table by its tag. */
+.location-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 3px;
+}
+
+.tag-pill {
+  padding: 1px 7px;
+  border: 1px solid var(--panel-border);
+  border-radius: 10px;
+  background: var(--input-bg);
+  color: var(--text-secondary);
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+.tag-pill:hover:not(:disabled) {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.tag-pill.active {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: var(--accent-text);
+}
+
+/* The tag and favorites filter chips above the table. */
+.tag-filter-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.filter-chip {
+  padding: 3px 10px;
+  border: 1px solid var(--panel-border);
+  border-radius: 12px;
+  background: var(--input-bg);
+  color: var(--text-secondary);
+  font-size: 11px;
+}
+
+.filter-chip:hover:not(:disabled) {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.filter-chip.active {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: var(--accent-text);
+}
+
+/* The UTC offset beside a timezone name, e.g. Asia/Tokyo UTC+9. */
+.tz-offset {
+  margin-left: 6px;
+  color: var(--text-secondary);
+  font-size: 11px;
+}
+
+/* --- recent applied history ------------------------------------------- */
+
+.history-section {
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px solid var(--panel-border);
+}
+
+.history-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.history-header .field-label {
+  margin-bottom: 0;
+}
+
+.history-row {
+  display: flex;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.history-row select {
+  flex: 1;
+  min-width: 0;
+}
+
+.link-button {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--accent);
+  font-size: 11px;
+}
+
+.link-button:hover:not(:disabled) {
+  border: 0;
+  text-decoration: underline;
 }
 
 .hint {

@@ -9,7 +9,10 @@ function renderLocations() {
   const empty = byId('no-locations');
   empty.classList.toggle('hidden', visible.length > 0);
   if (!visible.length) {
-    empty.textContent = state.filterText.trim()
+    const filtering = Boolean(
+      state.filterText.trim() || state.activeTag || state.favoritesOnly
+    );
+    empty.textContent = filtering
       ? 'No matching locations.'
       : 'No saved locations yet. Add one on the left.';
   }
@@ -26,30 +29,59 @@ function visibleLocations() {
   const filterInput = byId('location-filter');
   const filter = filterInput && filterInput.value
     ? String(filterInput.value).trim().toLowerCase() : '';
-  if (!filter) return sortedLocations();
-  return sortedLocations().filter(function (location) {
-    return String(location.name || '').toLowerCase().indexOf(filter) !== -1 ||
-      String(location.timezone || '').toLowerCase().indexOf(filter) !== -1;
-  });
+  let list = sortedLocations();
+  if (state.activeTag) {
+    const wanted = String(state.activeTag).toLowerCase();
+    list = list.filter(function (location) {
+      return (location.tags || []).some(function (tag) {
+        return String(tag).toLowerCase() === wanted;
+      });
+    });
+  }
+  if (state.favoritesOnly) {
+    list = list.filter(function (location) {
+      return Boolean(location.favorite);
+    });
+  }
+  if (filter) {
+    list = list.filter(function (location) {
+      return String(location.name || '').toLowerCase().indexOf(filter) !== -1 ||
+        String(location.timezone || '').toLowerCase().indexOf(filter) !== -1 ||
+        (location.tags || []).some(function (tag) {
+          return String(tag).toLowerCase().indexOf(filter) !== -1;
+        });
+    });
+  }
+  return list;
 }
 
 // Sort is a view concern: the stored order never changes, and a chosen
 // sort survives reloads because it lives in state.
 
 function sortedLocations() {
-  if (!state.sortKey) return state.locations;
-  const key = state.sortKey;
-  const field = key === 'local_time' ? 'utc_offset_minutes' : key;
-  const direction = state.sortAscending ? 1 : -1;
-  return state.locations.slice().sort(function (a, b) {
-    const va = a[field];
-    const vb = b[field];
-    // Missing values sort last in both directions, matching SQLite.
-    if (va == null && vb == null) return 0;
-    if (va == null) return 1;
-    if (vb == null) return -1;
-    return direction * compareBy(a, b, field);
-  });
+  let list = state.locations;
+  if (state.sortKey) {
+    const key = state.sortKey;
+    const field = key === 'local_time' ? 'utc_offset_minutes' : key;
+    const direction = state.sortAscending ? 1 : -1;
+    list = list.slice().sort(function (a, b) {
+      const va = a[field];
+      const vb = b[field];
+      // Missing values sort last in both directions, matching SQLite.
+      if (va == null && vb == null) return 0;
+      if (va == null) return 1;
+      if (vb == null) return -1;
+      return direction * compareBy(a, b, field);
+    });
+  }
+  // Favorites float to the top of whatever order the sort produced;
+  // the sort is stable, so ties keep their relative order.
+  if (state.favoritesFirst) {
+    list = list.slice().sort(function (a, b) {
+      return (a.favorite ? 0 : 1) - (b.favorite ? 0 : 1);
+    });
+  }
+  return list;
 }
 
 function compareBy(a, b, key) {
@@ -105,11 +137,18 @@ function locationRow(location) {
   if (editing) {
     fields.name = editInput(location.name, 'name');
     nameCell.appendChild(fields.name);
+    fields.tags = editInput((location.tags || []).join(', '), 'tags');
+    fields.tags.placeholder = 'Tags (comma-separated)';
+    nameCell.appendChild(fields.tags);
   } else {
     const nameLine = document.createElement('div');
     nameLine.className = 'location-name';
     nameLine.textContent = location.name;
+    nameLine.appendChild(favoriteToggle(location));
     nameCell.appendChild(nameLine);
+    if (location.tags && location.tags.length) {
+      nameCell.appendChild(tagPills(location.tags));
+    }
   }
   tr.appendChild(nameCell);
 
@@ -119,6 +158,14 @@ function locationRow(location) {
   const tzCell = document.createElement('td');
   tzCell.className = 'tz';
   tzCell.textContent = location.timezone || 'unknown';
+  const offset = fmtUtcOffset(location.utc_offset_minutes);
+  if (offset) {
+    const offsetSpan = document.createElement('span');
+    offsetSpan.className = 'tz-offset';
+    offsetSpan.textContent = offset;
+    tzCell.appendChild(offsetSpan);
+    tzCell.title = offset;
+  }
   tr.appendChild(tzCell);
 
   const clockCell = document.createElement('td');
@@ -143,6 +190,86 @@ function locationRow(location) {
     focusLocation(location);
   });
   return tr;
+}
+
+// The star beside a name: filled and accent-colored when the location is
+// a favorite, hollow otherwise. A click toggles it without opening the
+// row (the row click ignores buttons).
+
+function favoriteToggle(location) {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'fav-toggle' + (location.favorite ? ' active' : '');
+  button.textContent = location.favorite ? '★' : '☆';
+  const label = location.favorite
+    ? 'Remove from favorites' : 'Add to favorites';
+  button.setAttribute('aria-label', label);
+  button.title = label;
+  button.addEventListener('click', function () {
+    toggleFavorite(location);
+  });
+  return button;
+}
+
+// Compact tag badges under a name; each one filters the table by its tag.
+
+function tagPills(tags) {
+  const line = document.createElement('div');
+  line.className = 'location-tags';
+  tags.forEach(function (tag) {
+    const pill = document.createElement('button');
+    pill.type = 'button';
+    pill.className = 'tag-pill' + (state.activeTag === tag ? ' active' : '');
+    pill.dataset.tag = tag;
+    pill.textContent = tag;
+    pill.addEventListener('click', function () {
+      toggleTag(tag);
+    });
+    line.appendChild(pill);
+  });
+  return line;
+}
+
+function toggleFavorite(location) {
+  const nowFavorite = !location.favorite;
+  runBusy(function () {
+    return call('set_favorite', location.id, nowFavorite).then(function (result) {
+      if (!result.ok) {
+        setStatus(result.error, 'error');
+        return;
+      }
+      setStatus(
+        nowFavorite ? 'Added to favorites.' : 'Removed from favorites.',
+        'success'
+      );
+      return reloadLocations();
+    });
+  });
+}
+
+// Clicking a tag pill or chip filters by that tag; clicking the active
+// one clears the filter.
+
+function toggleTag(tag) {
+  state.activeTag = state.activeTag === tag ? '' : tag;
+  state.page = 1;
+  renderTagFilterBar();
+  reloadLocations({ refreshMap: false });
+}
+
+// UTC offset for a stored location, e.g. 540 -> 'UTC+9', -300 -> 'UTC-5',
+// 330 -> 'UTC+5:30', 0 -> 'UTC+0'. Null/unknown minutes return ''.
+
+function fmtUtcOffset(minutes) {
+  if (minutes == null) return '';
+  const total = Number(minutes);
+  if (!isFinite(total)) return '';
+  const sign = total < 0 ? '-' : '+';
+  const abs = Math.abs(Math.round(total));
+  const hours = Math.floor(abs / 60);
+  const mins = abs % 60;
+  return 'UTC' + sign + hours +
+    (mins ? ':' + String(mins).padStart(2, '0') : '');
 }
 
 function coordCell(location, field, fields) {
@@ -217,7 +344,8 @@ function editActions(fields, location) {
 // buttons; the document-level Escape handler stays as the fallback.
 
 function wireEditKeys(fields, location) {
-  ['name', 'latitude', 'longitude'].forEach(function (field) {
+  ['name', 'latitude', 'longitude', 'tags'].forEach(function (field) {
+    if (!fields[field]) return;
     fields[field].addEventListener('keydown', function (event) {
       if (event.key === 'Enter') {
         if (event.preventDefault) event.preventDefault();
@@ -239,10 +367,13 @@ function saveEdit(fields, location) {
     return;
   }
   const name = fields.name.value.trim();
+  const tags = fields.tags ? fields.tags.value : null;
   runBusy(function () {
     setStatus('Saving "' + location.name + '"...', 'info');
-    return call('update_location', location.id, name, latitude, longitude)
-      .then(function (result) {
+    const request = fields.tags
+      ? call('update_location', location.id, name, latitude, longitude, tags)
+      : call('update_location', location.id, name, latitude, longitude);
+    return request.then(function (result) {
         if (!result.ok) {
           setStatus(result.error, 'error');
           return;
@@ -313,6 +444,19 @@ function openRowMenu(anchor, location) {
   });
   menu.appendChild(editItem);
 
+  // Copy the coordinates as a plain "lat, lon" pair for pasting elsewhere.
+  const copyItem = document.createElement('button');
+  copyItem.type = 'button';
+  copyItem.textContent = 'Copy coordinates';
+  copyItem.addEventListener('click', function () {
+    const text = Number(location.latitude).toFixed(6) + ', ' +
+      Number(location.longitude).toFixed(6);
+    copyText(text);
+    closeRowMenu();
+    setStatus('Copied coordinates: ' + text, 'info');
+  });
+  menu.appendChild(copyItem);
+
   // Remove keeps its two-step confirmation inside the menu.
   const removeItem = document.createElement('button');
   removeItem.type = 'button';
@@ -347,6 +491,24 @@ function openRowMenu(anchor, location) {
 
 function fmtCoord(value) {
   return Number(value).toFixed(4);
+}
+
+// Copy text to the clipboard: the async Clipboard API when available,
+// otherwise a hidden textarea plus the legacy execCommand fallback.
+
+function copyText(text) {
+  if (typeof navigator !== 'undefined' && navigator.clipboard &&
+      typeof navigator.clipboard.writeText === 'function') {
+    return navigator.clipboard.writeText(text);
+  }
+  if (!document.body) return Promise.resolve();
+  const area = document.createElement('textarea');
+  area.value = text;
+  document.body.appendChild(area);
+  if (area.select) area.select();
+  if (document.execCommand) document.execCommand('copy');
+  document.body.removeChild(area);
+  return Promise.resolve();
 }
 
 // Two-step inline confirmation: the first click arms the button, the
@@ -400,7 +562,8 @@ function reloadLocations(options) {
   if (queryLocationsAvailable()) {
     return call(
       'query_locations', state.filterText, state.sortKey,
-      state.sortAscending, state.page, state.pageSize
+      state.sortAscending, state.page, state.pageSize,
+      state.activeTag, state.favoritesOnly, state.favoritesFirst
     ).then(function (result) {
       if (!result.ok) {
         scrollTableOnReload = false;
@@ -416,6 +579,7 @@ function reloadLocations(options) {
       if (refreshMap || !mapLocationsLoaded) {
         return refreshMapLocations().then(function () {
           finishLocationReload(true);
+          reloadTags();
         });
       }
       finishLocationReload(false);
@@ -433,6 +597,7 @@ function reloadLocations(options) {
     state.totalPages = 1;
     state.page = 1;
     finishLocationReload(true);
+    reloadTags();
   });
 }
 
@@ -466,6 +631,7 @@ function finishLocationReload(shouldRenderMarkers) {
   renderPager();
   if (shouldRenderMarkers !== false) renderMarkers();
   updateActionState();
+  renderTagFilterBar();
   tickClocks();
   syncStoreToken();
 }
@@ -478,10 +644,13 @@ function scrollTableToTop() {
   if (scroller) scroller.scrollTop = 0;
 }
 
-// The filter box is a server-side query now: every keystroke asks the
-// backend for the first page that matches, from page one.
+// The filter box is a server-side query now: typing pauses are debounced
+// so a fast typist fires one query, not one per keystroke.
 
-function onLocationFilterInput() {
+let FILTER_DEBOUNCE_MS = 180;
+let filterDebounceTimer = null;
+
+function applyLocationFilter() {
   state.filterText = byId('location-filter').value;
   state.page = 1;
   if (queryLocationsAvailable()) {
@@ -489,6 +658,218 @@ function onLocationFilterInput() {
   } else {
     renderLocations();
   }
+}
+
+function onLocationFilterInput() {
+  const input = byId('location-filter');
+  const clear = byId('filter-clear');
+  if (clear) clear.classList.toggle('hidden', input.value.length === 0);
+  if (filterDebounceTimer !== null) {
+    clearTimeout(filterDebounceTimer);
+    filterDebounceTimer = null;
+  }
+  if (FILTER_DEBOUNCE_MS > 0) {
+    filterDebounceTimer = setTimeout(function () {
+      filterDebounceTimer = null;
+      applyLocationFilter();
+    }, FILTER_DEBOUNCE_MS);
+  } else {
+    applyLocationFilter();
+  }
+}
+
+function onFilterClearClick() {
+  const input = byId('location-filter');
+  input.value = '';
+  state.filterText = '';
+  state.page = 1;
+  const clear = byId('filter-clear');
+  if (clear) clear.classList.add('hidden');
+  if (filterDebounceTimer !== null) {
+    clearTimeout(filterDebounceTimer);
+    filterDebounceTimer = null;
+  }
+  reloadLocations({ refreshMap: false });
+  if (input && input.focus) input.focus();
+}
+
+// --- tags and favorites filter bar ------------------------------------
+
+// One chip per active filter, plus one per tag in use. Hidden while the
+// library is empty and no filter is active.
+
+function renderTagFilterBar() {
+  const bar = byId('tag-filter-bar');
+  if (!bar) return;
+  bar.textContent = '';
+  const hasLocations = state.totalLocations > 0 || state.locations.length > 0;
+  const anyActive = Boolean(
+    state.favoritesOnly || state.favoritesFirst || state.activeTag
+  );
+  if (!hasLocations && !state.allTags.length && !anyActive) {
+    bar.classList.add('hidden');
+    return;
+  }
+  bar.classList.remove('hidden');
+
+  const favorites = document.createElement('button');
+  favorites.type = 'button';
+  favorites.className = 'filter-chip' + (state.favoritesOnly ? ' active' : '');
+  favorites.dataset.filter = 'favorites';
+  favorites.textContent = '★ Favorites';
+  favorites.setAttribute('aria-pressed', state.favoritesOnly ? 'true' : 'false');
+  bar.appendChild(favorites);
+
+  const pinFirst = document.createElement('button');
+  pinFirst.type = 'button';
+  pinFirst.className = 'filter-chip' + (state.favoritesFirst ? ' active' : '');
+  pinFirst.dataset.action = 'favorites-first';
+  pinFirst.textContent = 'Pin ★ first';
+  pinFirst.setAttribute('aria-pressed', state.favoritesFirst ? 'true' : 'false');
+  bar.appendChild(pinFirst);
+
+  state.allTags.forEach(function (tag) {
+    const chip = document.createElement('button');
+    chip.type = 'button';
+    chip.className = 'filter-chip tag-chip' +
+      (state.activeTag === tag ? ' active' : '');
+    chip.dataset.tag = tag;
+    chip.textContent = tag;
+    chip.setAttribute('aria-pressed', state.activeTag === tag ? 'true' : 'false');
+    bar.appendChild(chip);
+  });
+}
+
+function onTagFilterBarClick(event) {
+  const chip = event.target && event.target.closest
+    ? event.target.closest('button') : null;
+  if (!chip || !chip.dataset) return;
+  if (chip.dataset.filter === 'favorites') {
+    state.favoritesOnly = !state.favoritesOnly;
+    state.page = 1;
+    renderTagFilterBar();
+    reloadLocations({ refreshMap: false });
+    return;
+  }
+  if (chip.dataset.action === 'favorites-first') {
+    state.favoritesFirst = !state.favoritesFirst;
+    state.page = 1;
+    savePrefs({ favoritesFirst: state.favoritesFirst });
+    renderTagFilterBar();
+    reloadLocations({ refreshMap: false });
+    return;
+  }
+  if (chip.dataset.tag) toggleTag(chip.dataset.tag);
+}
+
+// The distinct tags in use, refreshed after a mutating reload. A bridge
+// without list_tags (minimal harness, older backend) is left alone.
+
+function reloadTags() {
+  if (!window.pywebview || !window.pywebview.api ||
+      typeof window.pywebview.api.list_tags !== 'function') {
+    return Promise.resolve();
+  }
+  return call('list_tags').then(function (result) {
+    if (!result.ok) return;
+    state.allTags = result.data || [];
+    renderTagFilterBar();
+  });
+}
+
+// --- recent applied history -------------------------------------------
+
+function reloadHistory() {
+  if (!window.pywebview || !window.pywebview.api ||
+      typeof window.pywebview.api.list_history !== 'function') {
+    return Promise.resolve();
+  }
+  return call('list_history').then(function (result) {
+    if (!result.ok) return;
+    state.history = result.data || [];
+    renderHistory();
+  });
+}
+
+function renderHistory() {
+  const section = byId('history-section');
+  if (!section) return;
+  const select = byId('history-select');
+  const hasHistory = state.history.length > 0;
+  section.classList.toggle('hidden', !hasHistory);
+  if (!select) return;
+  select.textContent = '';
+  if (!hasHistory) return;
+  state.history.forEach(function (entry, index) {
+    const option = document.createElement('option');
+    option.value = String(index);
+    const coords = fmtCoord(entry.latitude) + ', ' + fmtCoord(entry.longitude);
+    option.textContent = entry.name && entry.name !== coords
+      ? entry.name + ' (' + coords + ')'
+      : (entry.name || coords);
+    select.appendChild(option);
+  });
+}
+
+function onHistoryGoClick() {
+  const device = selectedDevice();
+  if (!device) {
+    setStatus('Select a device first.', 'error');
+    return;
+  }
+  const entry = state.history[Number(byId('history-select').value)];
+  if (!entry) return;
+  runBusy(function () {
+    setStatus('Applying recent spot to ' + device.name + '...', 'info');
+    return call(
+      'set_coordinates', device.udid, String(entry.latitude),
+      String(entry.longitude), entry.name
+    ).then(function (result) {
+      syncStoppedMovementSimulation();
+      if (!result.ok) {
+        setStatus(result.error, 'error');
+        return;
+      }
+      state.lastAppliedId = null;
+      renderLocations();
+      setStatus(
+        'Sent ' + fmtCoord(entry.latitude) + ', ' +
+        fmtCoord(entry.longitude) + ' to ' + device.name + '.',
+        'success'
+      );
+      setMapView([entry.latitude, entry.longitude], DEVICE_ZOOM);
+      return refreshDevicePosition().then(reloadHistory);
+    });
+  });
+}
+
+function onClearHistoryClick() {
+  runBusy(function () {
+    return call('clear_history').then(function (result) {
+      if (!result.ok) {
+        setStatus(result.error, 'error');
+        return;
+      }
+      state.history = [];
+      renderHistory();
+      setStatus('Cleared recent history.', 'success');
+    });
+  });
+}
+
+// The search box's clear (×) button appears only while it holds text.
+
+function onSearchInput() {
+  const input = byId('search-input');
+  const clear = byId('search-clear');
+  if (clear) clear.classList.toggle('hidden', input.value.length === 0);
+  updateActionState();
+}
+
+function onSearchClearClick() {
+  clearSearchPin();
+  const input = byId('search-input');
+  if (input && input.focus) input.focus();
 }
 
 function onPagePrevClick() {
@@ -702,6 +1083,8 @@ function clearSearchPin() {
   byId('add-form').classList.add('hidden');
   clearSearchResults();
   byId('search-input').value = '';
+  const clear = byId('search-clear');
+  if (clear) clear.classList.add('hidden');
   updateActionState();
 }
 
@@ -728,10 +1111,14 @@ function goTo() {
   }
   runBusy(function () {
     setStatus('Sending point to ' + device.name + '...', 'info');
-    return call(
-      'set_coordinates', device.udid,
-      String(target.latitude), String(target.longitude)
-    ).then(function (result) {
+    const label = state.searchPin && state.searchPin.name
+      ? state.searchPin.name : null;
+    const request = label !== null
+      ? call('set_coordinates', device.udid, String(target.latitude),
+          String(target.longitude), label)
+      : call('set_coordinates', device.udid, String(target.latitude),
+          String(target.longitude));
+    return request.then(function (result) {
       syncStoppedMovementSimulation();
       if (!result.ok) {
         setStatus(result.error, 'error');
@@ -747,7 +1134,7 @@ function goTo() {
         'success'
       );
       setMapView([target.latitude, target.longitude], DEVICE_ZOOM);
-      return refreshDevicePosition();
+      return refreshDevicePosition().then(reloadHistory);
     });
   });
 }
@@ -764,13 +1151,18 @@ function addLocation(event) {
   }
   runBusy(function () {
     setStatus('Saving ' + name + '...', 'info');
-    return call(
-      'add_location', name, String(pin.latitude), String(pin.longitude)
-    ).then(function (result) {
+    const tagsInput = byId('add-tags');
+    const tags = tagsInput ? tagsInput.value.trim() : '';
+    const request = tags
+      ? call('add_location', name, String(pin.latitude),
+          String(pin.longitude), tags)
+      : call('add_location', name, String(pin.latitude), String(pin.longitude));
+    return request.then(function (result) {
       if (!result.ok) {
         setStatus(result.error, 'error');
         return;
       }
+      if (tagsInput) tagsInput.value = '';
       clearSearchPin();
       setStatus('Saved "' + name + '".', 'success');
       return reloadLocations();
@@ -828,7 +1220,7 @@ function applyLocation(location) {
         'success'
       );
       setMapView([location.latitude, location.longitude], DEVICE_ZOOM);
-      return reloadLocations().then(refreshDevicePosition);
+      return reloadLocations().then(refreshDevicePosition).then(reloadHistory);
     });
   });
 }

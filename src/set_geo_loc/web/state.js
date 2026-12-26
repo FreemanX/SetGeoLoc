@@ -18,6 +18,15 @@ const state = {
   totalLocations: 0,
   totalPages: 1,
   filterText: '',
+  // Tag and favorites filters, applied by the backend query and by the
+  // client-side fallback alike.
+  activeTag: '',
+  favoritesOnly: false,
+  favoritesFirst: false,
+  // Every tag currently in use, newest query; drives the filter chips.
+  allTags: [],
+  // Recently applied spots, newest first; drives the Recent dropdown.
+  history: [],
   mapLocations: [],
   movementRunning: false,
   // The pinned search result or map click waiting to be added:
