@@ -44,21 +44,40 @@ locations.
   set location and tracks it, and clicking a table row fits the view to
   that location and the device point. Sort, map state, tile layer, and
   simulation preferences persist across restarts.
-- Filter saved locations by name or timezone, or click a column header
-  (name, latitude, longitude, timezone) to sort the table; both run in SQL
-  on the backend, so they cover the whole library, and the table pages
-  through it (10, 25, 50 or 100 rows per page).
-- Row actions sit behind the `...` button on each row: Edit turns the
-  name and coordinates into inputs (`Enter` saves, `Escape` cancels);
-  Remove asks again before deleting.
+- Filter saved locations by name, timezone or tag, or click a column header
+  (name, latitude, longitude, timezone, local time) to sort the table;
+  the timezone column also shows each location's UTC offset. Star a
+  location as a **favorite** (`★`, with an option to pin favorites first),
+  give it **tags**, and filter with the tag chips. Filtering, sorting and
+  paging run in SQL on the backend, so they cover the whole library; the
+  filter is debounced and has a clear (`×`) button, the table pages through
+  it (10, 25, 50 or 100 rows per page), and paging scrolls back to the top.
+- Row actions sit behind the `...` button on each row: **Set as
+  destination**, **Add as waypoint**, Edit (turns name, tags, and
+  coordinates into inputs; `Enter` saves, `Escape` cancels), **Copy
+  coordinates** (`lat, lon` to the clipboard), and Remove (asks again
+  before deleting). A **Recent** history of applied spots is kept in the
+  **Find a place** panel and can be re-applied with one click.
+- **Saved routes**: save the current waypoints or GPX route under a name,
+  then load, rename, delete or reverse them from **Advanced settings**;
+  build a route from saved locations through a row menu or a map popup.
+  Map waypoints drag to move and click to remove.
+- The map/table **splitter** drags to resize the split. Drop a `.gpx` or
+  `.json` file on the window to import it. Keyboard shortcuts: `⌘F`
+  focuses the filter, `⌘K` the place search, `Space` pauses or resumes an
+  active movement simulation, and `Escape` closes row menus, inline edits,
+  or the route name form.
 - External edits to `locations.db` on disk automatically refresh the
   table (and backend events push live status/store updates to the UI).
 - Movement simulation: after applying a location, simulate movement from
-  that position at a chosen speed (0.5–40 km/h, adjustable live), with
-  **Pause/Resume** (preserving distance and elapsed time) and **Stop**
-  (which cancels in-flight `devicectl` calls). Follows real roads with
-  background leg pre-fetching and smooth road snap-in when the routing
-  service is reachable.
+  that position at a chosen speed (0.5–160 km/h, adjustable live) with a
+  configurable **step interval** (1–10 s), **Pause/Resume** (preserving
+  distance and elapsed time) and **Stop** (which cancels in-flight
+  `devicectl` calls). Follows real roads with **routing profiles**
+  (Driving, Walking, Cycling, Custom URL), background leg pre-fetching
+  and smooth road snap-in, and shows the remaining distance and ETA while
+  it runs. The device list shows a per-device status, and **Apply to all
+  connected devices** sends an operation to every reachable device at once.
 - **Advanced settings** (collapsed by default) include toggles with hover
   explanations (**Loop back after arrival**, **Natural motion** for
   speed variation and corner pauses, **Stationary GPS drift** for
@@ -79,9 +98,9 @@ folder (the project directory in a checkout, or `Contents/Resources` inside
 the database automatically on first launch and renamed to
 `locations.json.migrated`.
 
-- Filtering (name or timezone) and sorting (any column header) run in SQL
-  on the backend, so they cover the whole library, not just the visible
-  page.
+- Filtering (name, timezone or tag), favorites, and sorting (any column
+  header, including local time) run in SQL on the backend, so they cover
+  the whole library, not just the visible page.
 - The table is paginated: Prev/Next buttons, a page counter with the
   total count, and a per-page picker (10, 25, 50, 100) that persists
   across restarts. The map keeps a marker for every saved location, not
@@ -110,6 +129,22 @@ For development, run from a checkout:
 
     uv sync
     uv run set-geo-loc
+
+## Command line
+
+The same operations are available without the window:
+
+    set-geo-loc devices                      # list devices (--json for JSON)
+    set-geo-loc list [--filter TEXT] [--tag TAG] [--favorites] [--json]
+    set-geo-loc set "Tokyo"                  # by saved name or id
+    set-geo-loc set "35.6762,139.6503" [--device UDID] [--all]
+    set-geo-loc clear [--device UDID] [--all]
+    set-geo-loc --version
+
+`set` and `clear` target the first connected, booted device; `--all`
+targets every connected, booted device (falling back to booted devices
+when none report connected). Running `set-geo-loc` with no arguments
+opens the window.
 
 ## Notes
 

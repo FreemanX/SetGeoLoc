@@ -1,11 +1,12 @@
-"""Application entry point: create the window and start pywebview."""
+"""Application entry point: run the CLI, or create the window and start pywebview."""
 
 import logging
+import sys
 from pathlib import Path
 
 import webview
 
-from . import applog
+from . import applog, cli
 from .api import Api
 
 WINDOW_TITLE = "set-geo-loc"
@@ -14,7 +15,15 @@ INDEX_PATH = WEB_DIR / "index.html"
 ICON_PATH = WEB_DIR / "logo.png"
 
 
-def main():
+def main(argv=None):
+    args = list(sys.argv[1:] if argv is None else argv)
+    # macOS LaunchServices passes -psn_... when opening the .app bundle;
+    # it is not a user command, so the window still launches.
+    args = [arg for arg in args if not arg.startswith("-psn_")]
+    if args:
+        # Returning the code lets the console script exit with it and keeps
+        # app.main([...]) callable in tests without a SystemExit.
+        return cli.run(args)
     applog.configure()
     logging.getLogger(__name__).info(applog.SESSION_START_MESSAGE)
     api = Api()
