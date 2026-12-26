@@ -5817,3 +5817,189 @@ def test_active_accent_buttons_keep_contrast_on_hover():
     assert ".map-route-control button.active:hover:not(:disabled)" in css
     assert ".tag-pill.active:hover:not(:disabled)" in css
     assert ".filter-chip.active:hover:not(:disabled)" in css
+
+
+# --- Chunk 11: current device location and row-menu polish -------------
+
+
+def test_is_current_device_location_matches_id_or_device_point():
+    statements = (
+        js_page()
+        + "const loc = {id: 'loc-1', name: 'Home', latitude: 35.5,\n"
+        + "  longitude: 139.5};\n"
+        + "state.lastAppliedId = 'loc-1';\n"
+        + "const matchById = isCurrentDeviceLocation(loc);\n"
+        + "state.lastAppliedId = 'loc-2';\n"
+        + "const matchByOtherId = isCurrentDeviceLocation(loc);\n"
+        + "state.lastAppliedId = null;\n"
+        + "state.devicePosition = {latitude: 35.5, longitude: 139.5};\n"
+        + "const matchByCoords = isCurrentDeviceLocation(loc);\n"
+        + "state.devicePosition = {latitude: 35.500004, longitude: 139.499999};\n"
+        + "const matchNearCoords = isCurrentDeviceLocation(loc);\n"
+        + "state.devicePosition = {latitude: 35.6, longitude: 139.5};\n"
+        + "const matchFarCoords = isCurrentDeviceLocation(loc);\n"
+        + "state.devicePosition = null;\n"
+        + "const matchNoLocation = isCurrentDeviceLocation(null);\n"
+        + "console.log(JSON.stringify({matchById: matchById,\n"
+        + "  matchByOtherId: matchByOtherId,\n"
+        + "  matchByCoords: matchByCoords, matchNearCoords: matchNearCoords,\n"
+        + "  matchFarCoords: matchFarCoords,\n"
+        + "  matchNoLocation: matchNoLocation}));"
+    )
+    result = run_app_js(statements)
+    assert result == {
+        "matchById": True,
+        "matchByOtherId": False,
+        "matchByCoords": True,
+        "matchNearCoords": True,
+        "matchFarCoords": False,
+        "matchNoLocation": False,
+    }
+
+
+def test_marker_popup_badges_and_trims_the_current_device_location():
+    statements = (
+        js_page()
+        + CREATED_COLLECTOR
+        + "function parts(popup) {\n"
+        + "  return {\n"
+        + "    header: popup.childNodes[0].childNodes.map(function (n) {\n"
+        + "      return [n.className, n.textContent]; }),\n"
+        + "    buttons: popup.childNodes[1].childNodes.map(function (b) {\n"
+        + "      return [b.textContent, b.className]; })};\n"
+        + "}\n"
+        + "state.lastAppliedId = 'loc-1';\n"
+        + "const current = parts(markerPopup({id: 'loc-1', name: 'Home',\n"
+        + "  latitude: 35.68, longitude: 139.76}));\n"
+        + "state.lastAppliedId = 'loc-2';\n"
+        + "const other = parts(markerPopup({id: 'loc-1', name: 'Home',\n"
+        + "  latitude: 35.68, longitude: 139.76}));\n"
+        + "console.log(JSON.stringify({current: current, other: other}));"
+    )
+    result = run_app_js(statements)
+    assert result["current"] == {
+        "header": [
+            ["popup-title", "Home"],
+            ["popup-coords", "35.6800, 139.7600"],
+            ["popup-current-badge", "Current device location"],
+        ],
+        "buttons": [["+ Waypoint", "popup-action-full"]],
+    }
+    assert result["other"] == {
+        "header": [
+            ["popup-title", "Home"],
+            ["popup-coords", "35.6800, 139.7600"],
+        ],
+        "buttons": [["Set dest", ""], ["+ Waypoint", ""]],
+    }
+
+
+def test_set_device_position_refreshes_marker_popups():
+    statements = (
+        js_page()
+        + DEVICE_MARKER_STUBS
+        + CREATED_COLLECTOR
+        + "state.mapLocations = [\n"
+        + "  {id: 'loc-1', name: 'Home', latitude: 35.68, longitude: 139.76},\n"
+        + "  {id: 'loc-2', name: 'Work', latitude: 1.0, longitude: 2.0},\n"
+        + "];\n"
+        + "const rebound = [];\n"
+        + "markerById = {\n"
+        + "  'loc-1': {setPopupContent: function (p) {\n"
+        + "    rebound.push(['loc-1', p.childNodes[0].childNodes.length,\n"
+        + "      p.childNodes[1].childNodes.map(function (b) {\n"
+        + "        return b.textContent; })]); }},\n"
+        + "  'loc-2': {bindPopup: function (p) {\n"
+        + "    rebound.push(['loc-2', p.childNodes[0].childNodes.length,\n"
+        + "      p.childNodes[1].childNodes.map(function (b) {\n"
+        + "        return b.textContent; })]); return this; }},\n"
+        + "};\n"
+        + "setDevicePosition({latitude: 35.68, longitude: 139.76});\n"
+        + "console.log(JSON.stringify({rebound: rebound}));"
+    )
+    result = run_app_js(statements)
+    # loc-1 carries the badge and a lone waypoint action; loc-2 keeps the
+    # full two-column grid. Both popups are rebuilt from the new point.
+    assert result["rebound"] == [
+        ["loc-1", 3, ["+ Waypoint"]],
+        ["loc-2", 2, ["Set dest", "+ Waypoint"]],
+    ]
+
+
+def test_row_menu_omits_destination_for_the_current_device_location():
+    statements = (
+        js_page()
+        + CREATED_COLLECTOR
+        + "document.body = el({appendChild: function (n) {\n"
+        + "  this.childNodes.push(n); },\n"
+        + "  removeChild: function (n) {\n"
+        + "    const i = this.childNodes.indexOf(n);\n"
+        + "    if (i >= 0) this.childNodes.splice(i, 1); }});\n"
+        + "function menuItems() {\n"
+        + "  return document.body.childNodes[0].childNodes.map(function (n) {\n"
+        + "    return n.textContent; });\n"
+        + "}\n"
+        + "state.lastAppliedId = 'loc-1';\n"
+        + "openRowMenu(el(), {id: 'loc-1', name: 'Home'});\n"
+        + "const current = menuItems();\n"
+        + "closeRowMenu();\n"
+        + "state.lastAppliedId = null;\n"
+        + "openRowMenu(el(), {id: 'loc-1', name: 'Home'});\n"
+        + "const other = menuItems();\n"
+        + "console.log(JSON.stringify({current: current, other: other}));"
+    )
+    result = run_app_js(statements)
+    assert result["current"] == [
+        "Add as waypoint",
+        "Edit",
+        "Copy coordinates",
+        "Remove",
+    ]
+    assert result["other"] == [
+        "Set as destination",
+        "Add as waypoint",
+        "Edit",
+        "Copy coordinates",
+        "Remove",
+    ]
+
+
+def test_style_elevates_the_row_menu_and_defines_its_tokens():
+    css = (WEB_DIR / "style.css").read_text(encoding="utf-8")
+
+    def block(selector):
+        text = css[css.index(selector):]
+        return text[:text.index("}")]
+
+    for token in ("--menu-bg", "--menu-border", "--menu-shadow"):
+        assert css.count(token + ":") == 2, token
+    assert "--menu-bg: #36363c;" in css
+    assert "--menu-border: #52525b;" in css
+    assert "--menu-shadow: 0 12px 32px rgba(0, 0, 0, 0.55);" in css
+    assert "--menu-bg: #ffffff;" in css
+    assert "--menu-border: #c6c6ce;" in css
+    assert "--menu-shadow: 0 10px 28px rgba(0, 0, 0, 0.18);" in css
+
+    menu = block(".row-menu {")
+    assert "gap: 1px;" in menu
+    assert "padding: 4px;" in menu
+    assert "background: var(--menu-bg);" in menu
+    assert "border: 1px solid var(--menu-border);" in menu
+    assert "box-shadow: var(--menu-shadow);" in menu
+    assert "border-radius: 10px;" in menu
+
+    buttons = css[css.index(".row-menu button {"):
+                  css.index(".row-menu button:hover")]
+    assert "border: 0;" in buttons
+    assert "background: transparent;" in buttons
+    assert "padding: 5px 10px;" in buttons
+    assert "border-radius: 6px;" in buttons
+
+    hover = block(".row-menu button:hover:not(:disabled) {")
+    assert "background: var(--accent);" in hover
+    assert "color: var(--accent-text);" in hover
+    remove = block(".row-menu button.remove:hover:not(:disabled) {")
+    assert "background: var(--danger);" in remove
+    assert "color: #ffffff;" in remove
+    # The armed confirm state still wins over the flat base rule.
+    assert "button.remove.armed {" in css

@@ -424,15 +424,18 @@ function openRowMenu(anchor, location) {
   menu.row = row;
 
   // Turn the saved location into a route without pinning it first:
-  // destination replaces the route, waypoint appends to it.
-  const destItem = document.createElement('button');
-  destItem.type = 'button';
-  destItem.textContent = 'Set as destination';
-  destItem.addEventListener('click', function () {
-    closeRowMenu();
-    setDestinationPoint(location, location.name);
-  });
-  menu.appendChild(destItem);
+  // destination replaces the route, waypoint appends to it. A location
+  // the iPhone is already at needs no destination action.
+  if (!isCurrentDeviceLocation(location)) {
+    const destItem = document.createElement('button');
+    destItem.type = 'button';
+    destItem.textContent = 'Set as destination';
+    destItem.addEventListener('click', function () {
+      closeRowMenu();
+      setDestinationPoint(location, location.name);
+    });
+    menu.appendChild(destItem);
+  }
 
   const waypointItem = document.createElement('button');
   waypointItem.type = 'button';

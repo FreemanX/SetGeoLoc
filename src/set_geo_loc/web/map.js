@@ -157,6 +157,24 @@ function locationMarker(location) {
   return marker;
 }
 
+// True when the saved location is where the iPhone currently is: either
+// the location applied last in this session, or the live device point
+// (a movement run or a point sent without saving a location). Shared by
+// the marker popup here and the table's row menu in locations.js.
+const DEVICE_MATCH_EPSILON = 1e-5;
+
+function isCurrentDeviceLocation(location) {
+  if (!location) return false;
+  if (location.id && state.lastAppliedId === location.id) return true;
+  if (state.devicePosition) {
+    return Math.abs(location.latitude - state.devicePosition.latitude) <
+        DEVICE_MATCH_EPSILON &&
+      Math.abs(location.longitude - state.devicePosition.longitude) <
+        DEVICE_MATCH_EPSILON;
+  }
+  return false;
+}
+
 function markerPopup(location) {
   const popup = document.createElement('div');
   const header = document.createElement('div');
@@ -170,27 +188,58 @@ function markerPopup(location) {
     fmtCoord(location.longitude);
   header.appendChild(name);
   header.appendChild(coords);
+  const current = isCurrentDeviceLocation(location);
+  if (current) {
+    const badge = document.createElement('span');
+    badge.className = 'popup-current-badge';
+    badge.textContent = 'Current device location';
+    header.appendChild(badge);
+  }
   popup.appendChild(header);
   // Build a route straight from the popup: the same two actions the
-  // table's row menu offers, one click from the pin itself.
+  // table's row menu offers, one click from the pin itself. The point
+  // the iPhone is already at needs no "Set dest", so that popup shows a
+  // single full-width waypoint action instead of a ragged two-column
+  // grid with one hole.
   const actions = document.createElement('div');
   actions.className = 'popup-actions';
-  const destButton = document.createElement('button');
-  destButton.type = 'button';
-  destButton.textContent = 'Set dest';
-  destButton.addEventListener('click', function () {
-    setDestinationPoint(location, location.name);
-  });
   const waypointButton = document.createElement('button');
   waypointButton.type = 'button';
   waypointButton.textContent = '+ Waypoint';
   waypointButton.addEventListener('click', function () {
     addWaypointPoint(location, location.name);
   });
-  actions.appendChild(destButton);
-  actions.appendChild(waypointButton);
+  if (current) {
+    waypointButton.className = 'popup-action-full';
+    actions.appendChild(waypointButton);
+  } else {
+    const destButton = document.createElement('button');
+    destButton.type = 'button';
+    destButton.textContent = 'Set dest';
+    destButton.addEventListener('click', function () {
+      setDestinationPoint(location, location.name);
+    });
+    actions.appendChild(destButton);
+    actions.appendChild(waypointButton);
+  }
   popup.appendChild(actions);
   return popup;
+}
+
+// Rebuild every saved-location popup so the "Current device location"
+// badge follows the device: switching devices, clicking Go, or clearing
+// the simulated location updates the pins that carry it. A marker stub
+// without a popup setter is left alone.
+function refreshLocationPopups() {
+  state.mapLocations.forEach(function (location) {
+    const marker = markerById[location.id];
+    if (!marker) return;
+    if (typeof marker.setPopupContent === 'function') {
+      marker.setPopupContent(markerPopup(location));
+    } else if (typeof marker.bindPopup === 'function') {
+      marker.bindPopup(markerPopup(location), MAP_POPUP_OPTIONS);
+    }
+  });
 }
 
 // View policy: empty list resets to the world view; a newly applied
@@ -691,6 +740,7 @@ function initMapSplitter() {
 function setDevicePosition(position) {
   state.devicePosition = position;
   renderDeviceMarker();
+  if (Object.keys(markerById).length) refreshLocationPopups();
 }
 
 function refreshDevicePosition() {
