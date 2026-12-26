@@ -289,6 +289,8 @@ def test_idle_status_shape():
         "planned_path": [],
         "destination": None,
         "waypoints": [],
+        "route_waypoints": [],
+        "route_index": None,
         "error": None,
         "udid": None,
         "step_seconds": STEP_SECONDS,
@@ -690,6 +692,76 @@ def test_waypoint_route_loops_back_to_the_start_and_restarts():
     first_stop_again = positions.index(waypoints[0], back_at_start + 1)
     assert last_stop < back_at_start < first_stop_again
     assert player.status()["error"] is None
+
+
+def test_status_reports_the_full_route_and_the_active_index():
+    # route_waypoints keeps every stop, even after some are visited, and
+    # route_index names the stop the run walks toward; a stopped run
+    # reports None so the frontend can clear its progress marking.
+    waypoints = [(35.001, 139.0), (35.002, 139.0), (35.003, 139.0)]
+    parked = threading.Event()
+    released = threading.Event()
+
+    def sleep(seconds):
+        if not parked.is_set():
+            parked.set()
+            released.wait(timeout=5.0)
+            parked.clear()
+
+    player = MovementSimulation(
+        set_position=RecordingSetter(),
+        rng=random.Random(1),
+        sleep=sleep,
+        clock=lambda: 0.0,
+        plan_dest=lambda lat, lon, dlat, dlon, speed: [(lat, lon), (dlat, dlon)],
+    )
+
+    player.start("UDID", 35.0, 139.0, 36.0, waypoints=waypoints)
+    assert parked.wait(timeout=2.0)
+    status = player.status()
+    assert status["route_waypoints"] == [
+        {"lat": lat, "lon": lon} for lat, lon in waypoints
+    ]
+    assert status["route_index"] == 0
+    # The remaining-only view is unchanged, so existing callers keep
+    # their behavior.
+    assert status["waypoints"] == [
+        {"lat": lat, "lon": lon} for lat, lon in waypoints
+    ]
+
+    released.set()
+    player.request_stop()
+    wait_until_stopped(player)
+    assert player.status()["route_index"] is None
+
+
+def test_route_index_advances_and_loops_back_to_the_start():
+    # A looping route walks #1, #2, then back to the start: route_index
+    # reads 0, 1, -1, then 0 again as the next lap begins. Each step
+    # sleep records the index the run holds just before that step.
+    start = (35.0, 139.0)
+    waypoints = [(35.0001, 139.0), (35.0002, 139.0)]
+    indexes = []
+    holder = {}
+
+    def sleep(seconds):
+        indexes.append(holder["player"].status()["route_index"])
+        if len(indexes) >= 4:
+            holder["player"].request_stop()
+
+    player = MovementSimulation(
+        set_position=RecordingSetter(),
+        rng=random.Random(1),
+        sleep=sleep,
+        clock=lambda: 0.0,
+        plan_dest=lambda lat, lon, dlat, dlon, speed: [(lat, lon), (dlat, dlon)],
+    )
+    holder["player"] = player
+
+    player.start("UDID", start[0], start[1], 36.0, waypoints=waypoints, loop=True)
+    wait_until_stopped(player)
+    assert indexes == [0, 1, -1, 0]
+    assert player.status()["route_index"] is None
 
 
 def test_set_waypoints_replaces_the_route_live_during_an_active_run():

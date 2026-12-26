@@ -5389,8 +5389,23 @@ WAYPOINT_DOM = (
     "  n.addEventListener = function (name, fn) { n.handlers[name] = fn; };\n"
     "  n.setAttribute = function (name, value) {\n"
     "    n.attributes[name] = String(value); };\n"
+    "  let text = '';\n"
+    "  Object.defineProperty(n, 'textContent', {\n"
+    "    get: function () { return text; },\n"
+    "    set: function (value) {\n"
+    "      text = String(value);\n"
+    "      n.childNodes.length = 0; }});\n"
     "  return n;\n"
     "};\n"
+)
+
+# The floating route control now stacks a header above the list, so its
+# children are found by class instead of by position.
+ROUTE_CONTROL_CHILD = (
+    "function routeChild(parent, cls) {\n"
+    "  return parent.childNodes.filter(function (c) {\n"
+    "    return c.className === cls; })[0];\n"
+    "}\n"
 )
 
 
@@ -5398,6 +5413,7 @@ def test_map_route_control_renders_a_floating_waypoint_list():
     statements = (
         js_page()
         + WAYPOINT_DOM
+        + ROUTE_CONTROL_CHILD
         + "const emptyContainer = document.createElement('div');\n"
         + "state.runWaypoints = [];\n"
         + "buildMapRouteControl(emptyContainer);\n"
@@ -5407,8 +5423,8 @@ def test_map_route_control_renders_a_floating_waypoint_list():
         + "  {latitude: 3, longitude: 4}];\n"
         + "const container = document.createElement('div');\n"
         + "buildMapRouteControl(container);\n"
-        + "const list = container.childNodes[0];\n"
-        + "const actions = container.childNodes[1];\n"
+        + "const list = routeChild(container, 'map-waypoint-list');\n"
+        + "const actions = routeChild(container, 'map-route-actions');\n"
         + "console.log(JSON.stringify({\n"
         + "  emptyChildren: emptyChildren,\n"
         + "  topClasses: container.childNodes.map(function (c) {\n"
@@ -5431,7 +5447,8 @@ def test_map_route_control_renders_a_floating_waypoint_list():
     result = run_app_js(statements)
     # No waypoints: the list is absent and only the action row renders.
     assert result["emptyChildren"] == ["map-route-actions"]
-    assert result["topClasses"] == ["map-waypoint-list", "map-route-actions"]
+    assert result["topClasses"] == [
+        "map-waypoint-header", "map-waypoint-list", "map-route-actions"]
     assert result["listClass"] == "map-waypoint-list"
     assert result["listRole"] == "list"
     assert result["listMouseDown"] == "function"
@@ -5463,12 +5480,13 @@ def test_floating_waypoint_list_removes_and_clears():
         js_page()
         + MAP_FIXTURES
         + WAYPOINT_DOM
+        + ROUTE_CONTROL_CHILD
         + "state.runWaypoints = [{latitude: 1, longitude: 2},\n"
         + "  {latitude: 3, longitude: 4}, {latitude: 5, longitude: 6}];\n"
         + "const container = document.createElement('div');\n"
         + "buildMapRouteControl(container);\n"
-        + "const list = container.childNodes[0];\n"
-        + "const actions = container.childNodes[1];\n"
+        + "const list = routeChild(container, 'map-waypoint-list');\n"
+        + "const actions = routeChild(container, 'map-route-actions');\n"
         + "list.childNodes[1].childNodes[3].handlers.click();\n"
         + "const afterRemove = state.runWaypoints.slice();\n"
         + "const clearButton = actions.childNodes.filter(function (b) {\n"
@@ -5490,11 +5508,12 @@ def test_dragging_a_waypoint_item_reorders_the_route():
         js_page()
         + MAP_FIXTURES
         + WAYPOINT_DOM
+        + ROUTE_CONTROL_CHILD
         + "state.runWaypoints = [{latitude: 1, longitude: 2},\n"
         + "  {latitude: 3, longitude: 4}, {latitude: 5, longitude: 6}];\n"
         + "const container = document.createElement('div');\n"
         + "buildMapRouteControl(container);\n"
-        + "const list = container.childNodes[0];\n"
+        + "const list = routeChild(container, 'map-waypoint-list');\n"
         + "const source = list.childNodes[2];\n"
         + "const target = list.childNodes[0];\n"
         + "const set = [];\n"
@@ -5539,14 +5558,200 @@ def test_map_route_control_has_waypoint_list_propagation_guards():
     js = read_app_js()
     assert "disableScrollPropagation(container)" in js
     assert "let draggedWaypointIndex = null;" in js
-    assert "function buildWaypointList()" in js
+    assert "function buildWaypointList(points, simulatingRoute)" in js
     assert "'map-waypoint-list'" in js
     assert "'map-waypoint-item'" in js
-    assert "reorderRunWaypoint(fromIndex, index)" in js
+    assert "reorderRunWaypoint(fromIndex, toIndex)" in js
     css = (WEB_DIR / "style.css").read_text(encoding="utf-8")
     assert ".map-waypoint-list {" in css
     assert ".map-waypoint-item.dragging {" in css
     assert ".map-waypoint-item.drag-over {" in css
+
+
+# --- Chunk 12: expand/collapse toggle and live progress marking ---------
+
+
+def test_floating_waypoint_list_toggles_collapsed_and_expanded():
+    statements = (
+        js_page()
+        + WAYPOINT_DOM
+        + ROUTE_CONTROL_CHILD
+        + "state.runWaypoints = [{latitude: 1, longitude: 2},\n"
+        + "  {latitude: 3, longitude: 4}];\n"
+        + "const container = document.createElement('div');\n"
+        + "routeControlContainer = container;\n"
+        + "buildMapRouteControl(container);\n"
+        + "const toggleOf = function () {\n"
+        + "  const header = routeChild(container, 'map-waypoint-header');\n"
+        + "  return header.childNodes[header.childNodes.length - 1]; };\n"
+        + "const before = {collapsed: state.waypointListCollapsed,\n"
+        + "  list: Boolean(routeChild(container, 'map-waypoint-list')),\n"
+        + "  expanded: toggleOf().attributes['aria-expanded'],\n"
+        + "  title: toggleOf().title, text: toggleOf().textContent};\n"
+        + "toggleOf().handlers.click({stopPropagation: function () {}});\n"
+        + "const collapsed = {collapsed: state.waypointListCollapsed,\n"
+        + "  list: Boolean(routeChild(container, 'map-waypoint-list')),\n"
+        + "  header: Boolean(routeChild(container, 'map-waypoint-header')),\n"
+        + "  actions: Boolean(routeChild(container, 'map-route-actions')),\n"
+        + "  expanded: toggleOf().attributes['aria-expanded'],\n"
+        + "  title: toggleOf().title, text: toggleOf().textContent};\n"
+        + "toggleOf().handlers.click({stopPropagation: function () {}});\n"
+        + "const expanded = {collapsed: state.waypointListCollapsed,\n"
+        + "  list: Boolean(routeChild(container, 'map-waypoint-list'))};\n"
+        + "console.log(JSON.stringify({before: before,\n"
+        + "  collapsed: collapsed, expanded: expanded}));"
+    )
+    result = run_app_js(statements)
+    assert result["before"] == {
+        "collapsed": False,
+        "list": True,
+        "expanded": "true",
+        "title": "Collapse waypoints",
+        "text": "\u25be",
+    }
+    # Collapsing hides only the list; the header and the action row stay.
+    assert result["collapsed"] == {
+        "collapsed": True,
+        "list": False,
+        "header": True,
+        "actions": True,
+        "expanded": "false",
+        "title": "Expand waypoints",
+        "text": "\u25b8",
+    }
+    assert result["expanded"] == {"collapsed": False, "list": True}
+
+
+def test_route_progress_label_names_the_active_leg():
+    statements = (
+        js_page()
+        + "const labels = {};\n"
+        + "state.movementRunning = false;\n"
+        + "state.runWaypoints = [{latitude: 1, longitude: 2}];\n"
+        + "labels.idle = routeProgressLabel();\n"
+        + "state.movementRunning = true;\n"
+        + "state.routeWaypoints = [{latitude: 1, longitude: 2},\n"
+        + "  {latitude: 3, longitude: 4}, {latitude: 5, longitude: 6}];\n"
+        + "state.routeIndex = 0; labels.first = routeProgressLabel();\n"
+        + "state.routeIndex = 1; labels.middle = routeProgressLabel();\n"
+        + "state.routeIndex = -1; labels.loop = routeProgressLabel();\n"
+        + "state.routeIndex = 1; state.movementPaused = true;\n"
+        + "labels.paused = routeProgressLabel();\n"
+        + "console.log(JSON.stringify(labels));"
+    )
+    result = run_app_js(statements)
+    assert result["idle"] == "Waypoints (1)"
+    assert result["first"] == "Moving: Start \u2192 #1"
+    assert result["middle"] == "Moving: #1 \u2192 #2"
+    assert result["loop"] == "Moving: #3 \u2192 Start"
+    assert result["paused"] == "Paused: #1 \u2192 #2"
+
+
+def test_sync_route_progress_keeps_names_and_clears_on_stop():
+    statements = (
+        js_page()
+        + "state.routeWaypoints = [{latitude: 1, longitude: 2, name: 'Cafe'}];\n"
+        + "state.runWaypoints = [{latitude: 3, longitude: 4, name: 'Park'}];\n"
+        + "syncRouteProgress({running: true, route_index: 1, route_waypoints: [\n"
+        + "  {lat: 1, lon: 2}, {lat: 3, lon: 4}, {lat: 5, lon: 6}]});\n"
+        + "const running = {routeWaypoints: state.routeWaypoints,\n"
+        + "  routeIndex: state.routeIndex};\n"
+        + "syncRouteProgress({running: true,\n"
+        + "  route_waypoints: [{lat: 9, lon: 9}]});\n"
+        + "const missingIndex = {routeWaypoints: state.routeWaypoints,\n"
+        + "  routeIndex: state.routeIndex};\n"
+        + "syncRouteProgress({running: false});\n"
+        + "const stopped = {routeWaypoints: state.routeWaypoints,\n"
+        + "  routeIndex: state.routeIndex};\n"
+        + "console.log(JSON.stringify({running: running,\n"
+        + "  missingIndex: missingIndex, stopped: stopped}));"
+    )
+    result = run_app_js(statements)
+    # Names follow the same coordinates; new points have none.
+    assert result["running"] == {
+        "routeWaypoints": [
+            {"latitude": 1, "longitude": 2, "name": "Cafe"},
+            {"latitude": 3, "longitude": 4, "name": "Park"},
+            {"latitude": 5, "longitude": 6},
+        ],
+        "routeIndex": 1,
+    }
+    assert result["missingIndex"] == {
+        "routeWaypoints": [{"latitude": 9, "longitude": 9}],
+        "routeIndex": 0,
+    }
+    assert result["stopped"] == {"routeWaypoints": [], "routeIndex": None}
+
+
+def test_floating_waypoint_list_marks_live_progress_and_clears_on_stop():
+    statements = (
+        js_page()
+        + WAYPOINT_DOM
+        + ROUTE_CONTROL_CHILD
+        + "const snap = function () {\n"
+        + "  const container = document.createElement('div');\n"
+        + "  buildMapRouteControl(container);\n"
+        + "  const header = routeChild(container, 'map-waypoint-header');\n"
+        + "  const list = routeChild(container, 'map-waypoint-list');\n"
+        + "  return {simulating: container.classList.contains('simulating'),\n"
+        + "    paused: container.classList.contains('paused'),\n"
+        + "    dot: Boolean(routeChild(header, 'route-live-dot')),\n"
+        + "    title: routeChild(header, 'map-waypoint-title').textContent,\n"
+        + "    items: list ? list.childNodes.map(function (it) {\n"
+        + "      return {cls: it.className, num: it.childNodes[1].textContent,\n"
+        + "        badge: it.childNodes[2].textContent, draggable: it.draggable,\n"
+        + "        visited: it.classList.contains('visited'),\n"
+        + "        activeTarget: it.classList.contains('active-target'),\n"
+        + "        removeDisabled: Boolean(\n"
+        + "          it.childNodes[it.childNodes.length - 1].disabled)};\n"
+        + "    }) : []};\n"
+        + "};\n"
+        + "state.runWaypoints = [{latitude: 1, longitude: 2},\n"
+        + "  {latitude: 3, longitude: 4}, {latitude: 5, longitude: 6}];\n"
+        + "state.movementRunning = true;\n"
+        + "state.routeWaypoints = state.runWaypoints.slice();\n"
+        + "state.routeIndex = 1;\n"
+        + "const active = snap();\n"
+        + "state.movementPaused = true;\n"
+        + "const paused = snap();\n"
+        + "state.movementRunning = false;\n"
+        + "state.movementPaused = false;\n"
+        + "state.routeWaypoints = [];\n"
+        + "state.routeIndex = null;\n"
+        + "const stopped = snap();\n"
+        + "console.log(JSON.stringify({active: active, paused: paused,\n"
+        + "  stopped: stopped}));"
+    )
+    result = run_app_js(statements)
+    active = result["active"]
+    assert active["simulating"] is True
+    assert active["paused"] is False
+    assert active["dot"] is True
+    assert active["title"] == "Moving: #1 \u2192 #2"
+    assert [it["cls"] for it in active["items"]] == [
+        "map-waypoint-item", "map-waypoint-item", "map-waypoint-item"]
+    assert [it["visited"] for it in active["items"]] == [True, False, False]
+    assert [it["activeTarget"] for it in active["items"]] == [
+        False, True, False]
+    assert [it["num"] for it in active["items"]] == ["\u2713", "2", "3"]
+    assert [it["badge"] for it in active["items"]] == ["", "\u2192", ""]
+    assert [it["draggable"] for it in active["items"]] == [False, True, True]
+    assert [it["removeDisabled"] for it in active["items"]] == [
+        True, False, False]
+
+    assert result["paused"]["paused"] is True
+    assert result["paused"]["title"] == "Paused: #1 \u2192 #2"
+
+    # Stopping clears the marking: no simulating class, no visited rows.
+    assert result["stopped"]["simulating"] is False
+    assert result["stopped"]["dot"] is False
+    assert result["stopped"]["title"] == "Waypoints (3)"
+    assert [it["cls"] for it in result["stopped"]["items"]] == [
+        "map-waypoint-item", "map-waypoint-item", "map-waypoint-item"]
+    assert [it["visited"] for it in result["stopped"]["items"]] == [
+        False, False, False]
+    assert [it["activeTarget"] for it in result["stopped"]["items"]] == [
+        False, False, False]
 
 
 # --- Chunk 9: UI taste precision (popups, concentric radii, alignment) ---
@@ -5777,6 +5982,7 @@ def test_removing_waypoint_in_draw_mode_stops_propagation_and_ignores_control_cl
         js_page()
         + MAP_FIXTURES
         + WAYPOINT_DOM
+        + ROUTE_CONTROL_CHILD
         + "let domStopped = 0;\n"
         + "let leafletStopped = 0;\n"
         + "L.DomEvent = {stopPropagation: function () { leafletStopped += 1; }};\n"
@@ -5788,7 +5994,7 @@ def test_removing_waypoint_in_draw_mode_stops_propagation_and_ignores_control_cl
         + "];\n"
         + "const container = document.createElement('div');\n"
         + "buildMapRouteControl(container);\n"
-        + "const list = container.childNodes[0];\n"
+        + "const list = routeChild(container, 'map-waypoint-list');\n"
         + "const removeBtn = list.childNodes[1].childNodes[3];\n"
         + "removeBtn.handlers.click({\n"
         + "  stopPropagation: function () { domStopped += 1; }});\n"

@@ -571,6 +571,15 @@ class MovementSimulation:
                     {"lat": point[0], "lon": point[1]}
                     for point in self._remaining_waypoints()
                 ],
+                "route_waypoints": [
+                    {"lat": point[0], "lon": point[1]}
+                    for point in self._waypoints
+                ],
+                "route_index": (
+                    (-1 if self._returning else self._waypoint_index)
+                    if (self._running and self._waypoints)
+                    else None
+                ),
                 "error": self._error,
                 "udid": self._udid if self._running else None,
                 "step_seconds": self._step_seconds,

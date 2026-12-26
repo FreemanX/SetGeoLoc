@@ -396,17 +396,109 @@ function stopMapEvent(event) {
   }
 }
 
+// The label on the floating panel header. While a route runs it names
+// the leg the device walks: the stop it left and the stop it heads for,
+// or the loop back to the start point. Idle, it just counts waypoints.
+
+function routeProgressLabel() {
+  if (state.movementRunning && state.routeWaypoints.length > 0) {
+    const prefix = state.movementPaused ? 'Paused: ' : 'Moving: ';
+    if (state.routeIndex === -1) {
+      return prefix + '#' + state.routeWaypoints.length + ' \u2192 Start';
+    }
+    if (state.routeIndex === 0) {
+      return prefix + 'Start \u2192 #1';
+    }
+    if (state.routeIndex > 0) {
+      return prefix + '#' + state.routeIndex + ' \u2192 #' +
+        (state.routeIndex + 1);
+    }
+  }
+  return 'Waypoints (' + state.runWaypoints.length + ')';
+}
+
+// The live route shows every stop, including the visited ones, so a
+// display index maps back to the run's remaining waypoints before it
+// touches the route (drag reorder, remove).
+
+function toRunWaypointIndex(displayIndex) {
+  if (state.routeIndex === null || state.routeIndex === -1) {
+    return displayIndex;
+  }
+  return displayIndex - state.routeIndex;
+}
+
+// Collapse or expand the floating list; the header and the action row
+// always stay visible, so the toggle is never lost.
+
+function toggleWaypointListCollapsed() {
+  state.waypointListCollapsed = !state.waypointListCollapsed;
+  updateMapRouteControl();
+}
+
+// The panel header: a live dot and the progress label while a route
+// runs, and the chevron that collapses the list.
+
+function buildWaypointHeader(simulatingRoute) {
+  const header = document.createElement('div');
+  header.className = 'map-waypoint-header';
+
+  if (simulatingRoute) {
+    const dot = document.createElement('span');
+    dot.className = 'route-live-dot';
+    dot.setAttribute('aria-hidden', 'true');
+    header.appendChild(dot);
+  }
+
+  const title = document.createElement('span');
+  title.className = 'map-waypoint-title';
+  title.textContent = routeProgressLabel();
+  header.appendChild(title);
+
+  const toggle = document.createElement('button');
+  toggle.type = 'button';
+  toggle.className = 'map-waypoint-toggle';
+  toggle.setAttribute('aria-expanded',
+    state.waypointListCollapsed ? 'false' : 'true');
+  toggle.title = state.waypointListCollapsed
+    ? 'Expand waypoints'
+    : 'Collapse waypoints';
+  toggle.textContent = state.waypointListCollapsed ? '\u25b8' : '\u25be';
+  toggle.addEventListener('click', function (event) {
+    stopMapEvent(event);
+    toggleWaypointListCollapsed();
+  });
+  header.appendChild(toggle);
+  return header;
+}
+
 // One draggable row of the floating waypoint list: a grip, the 1-based
 // number, the coordinates (click to pan there) and a remove button. The
 // drag events reorder the route through reorderRunWaypoint.
+//
+// While a route runs the row also carries its progress state: a visited
+// stop is dimmed with a check mark and loses its grip and remove button
+// (so a click can never break the index math), the stop being walked
+// toward is highlighted, and upcoming stops stay normal. Columns keep
+// their width either way, so the list stays aligned.
 
-function buildWaypointListItem(point, index) {
+function buildWaypointListItem(point, index, simulatingRoute) {
   const item = document.createElement('div');
   item.className = 'map-waypoint-item';
   item.setAttribute('role', 'listitem');
-  item.setAttribute('draggable', 'true');
-  item.draggable = true;
   item.dataset.index = String(index);
+
+  const visited = Boolean(simulatingRoute) &&
+    (state.routeIndex === -1 ||
+      (state.routeIndex !== null && index < state.routeIndex));
+  const activeTarget = Boolean(simulatingRoute) &&
+    state.routeIndex !== null && index === state.routeIndex;
+  if (visited) item.classList.add('visited');
+  if (activeTarget) item.classList.add('active-target');
+
+  const draggable = !visited;
+  item.setAttribute('draggable', draggable ? 'true' : 'false');
+  item.draggable = draggable;
 
   const grip = document.createElement('span');
   grip.className = 'waypoint-grip';
@@ -416,8 +508,18 @@ function buildWaypointListItem(point, index) {
 
   const num = document.createElement('span');
   num.className = 'waypoint-num';
-  num.textContent = String(index + 1);
+  num.textContent = visited ? '\u2713' : String(index + 1);
   item.appendChild(num);
+
+  // A fixed-width leg badge keeps the coordinate column aligned: it is
+  // empty on every row except the active target, which points right.
+  if (simulatingRoute) {
+    const badge = document.createElement('span');
+    badge.className = 'waypoint-leg-badge';
+    badge.setAttribute('aria-hidden', 'true');
+    badge.textContent = activeTarget ? '\u2192' : '';
+    item.appendChild(badge);
+  }
 
   const coords = document.createElement('span');
   coords.className = 'waypoint-coords';
@@ -437,52 +539,66 @@ function buildWaypointListItem(point, index) {
   remove.setAttribute('aria-label', 'Remove waypoint ' + (index + 1));
   remove.title = 'Remove waypoint';
   remove.textContent = '\u00d7';
-  remove.addEventListener('click', function (event) {
-    stopMapEvent(event);
-    removeRunWaypoint(index);
-  });
+  if (visited) {
+    // A visited stop is behind the run: hiding its remove keeps the
+    // displayed index and the run's remaining waypoints in step.
+    remove.disabled = true;
+    remove.tabIndex = -1;
+    remove.setAttribute('aria-hidden', 'true');
+  } else {
+    remove.addEventListener('click', function (event) {
+      stopMapEvent(event);
+      removeRunWaypoint(
+        simulatingRoute ? toRunWaypointIndex(index) : index
+      );
+    });
+  }
   item.appendChild(remove);
 
-  item.addEventListener('dragstart', function (event) {
-    draggedWaypointIndex = index;
-    item.classList.add('dragging');
-    if (event && event.dataTransfer) {
-      event.dataTransfer.effectAllowed = 'move';
-      event.dataTransfer.setData('text/plain', String(index));
-    }
-  });
-  item.addEventListener('dragover', function (event) {
-    if (event && typeof event.preventDefault === 'function') {
-      event.preventDefault();
-    }
-    item.classList.add('drag-over');
-    if (event && event.dataTransfer) {
-      event.dataTransfer.dropEffect = 'move';
-    }
-  });
-  item.addEventListener('dragleave', function () {
-    item.classList.remove('drag-over');
-  });
-  item.addEventListener('drop', function (event) {
-    if (event && typeof event.preventDefault === 'function') {
-      event.preventDefault();
-    }
-    item.classList.remove('drag-over');
-    let fromIndex = draggedWaypointIndex;
-    if (fromIndex === null && event && event.dataTransfer &&
-        typeof event.dataTransfer.getData === 'function') {
-      const raw = event.dataTransfer.getData('text/plain');
-      fromIndex = raw === '' || raw == null ? null : Number(raw);
-    }
-    draggedWaypointIndex = null;
-    if (fromIndex !== null && isFinite(fromIndex) && fromIndex !== index) {
-      reorderRunWaypoint(fromIndex, index);
-    }
-  });
-  item.addEventListener('dragend', function () {
-    item.classList.remove('dragging');
-    draggedWaypointIndex = null;
-  });
+  if (draggable) {
+    item.addEventListener('dragstart', function (event) {
+      const fromIndex = simulatingRoute ? toRunWaypointIndex(index) : index;
+      draggedWaypointIndex = fromIndex;
+      item.classList.add('dragging');
+      if (event && event.dataTransfer) {
+        event.dataTransfer.effectAllowed = 'move';
+        event.dataTransfer.setData('text/plain', String(fromIndex));
+      }
+    });
+    item.addEventListener('dragover', function (event) {
+      if (event && typeof event.preventDefault === 'function') {
+        event.preventDefault();
+      }
+      item.classList.add('drag-over');
+      if (event && event.dataTransfer) {
+        event.dataTransfer.dropEffect = 'move';
+      }
+    });
+    item.addEventListener('dragleave', function () {
+      item.classList.remove('drag-over');
+    });
+    item.addEventListener('drop', function (event) {
+      if (event && typeof event.preventDefault === 'function') {
+        event.preventDefault();
+      }
+      item.classList.remove('drag-over');
+      let fromIndex = draggedWaypointIndex;
+      if (fromIndex === null && event && event.dataTransfer &&
+          typeof event.dataTransfer.getData === 'function') {
+        const raw = event.dataTransfer.getData('text/plain');
+        fromIndex = raw === '' || raw == null ? null : Number(raw);
+      }
+      draggedWaypointIndex = null;
+      const toIndex = simulatingRoute ? toRunWaypointIndex(index) : index;
+      if (fromIndex !== null && isFinite(fromIndex) && fromIndex !== toIndex) {
+        reorderRunWaypoint(fromIndex, toIndex);
+      }
+    });
+    item.addEventListener('dragend', function () {
+      item.classList.remove('dragging');
+      draggedWaypointIndex = null;
+    });
+  }
 
   return item;
 }
@@ -490,8 +606,9 @@ function buildWaypointListItem(point, index) {
 // The floating list of waypoints shown above the action bar. Only built
 // when the route has waypoints, so the map stays clean otherwise. The
 // mousedown guard keeps a drag on an item from starting a map drag.
+// `simulatingRoute` marks live progress rows.
 
-function buildWaypointList() {
+function buildWaypointList(points, simulatingRoute) {
   const list = document.createElement('div');
   list.className = 'map-waypoint-list';
   list.setAttribute('role', 'list');
@@ -500,8 +617,8 @@ function buildWaypointList() {
       event.stopPropagation();
     }
   });
-  state.runWaypoints.forEach(function (point, index) {
-    list.appendChild(buildWaypointListItem(point, index));
+  points.forEach(function (point, index) {
+    list.appendChild(buildWaypointListItem(point, index, simulatingRoute));
   });
   return list;
 }
@@ -509,8 +626,23 @@ function buildWaypointList() {
 function buildMapRouteControl(container) {
   container.textContent = '';
 
-  if (state.runWaypoints.length > 0) {
-    container.appendChild(buildWaypointList());
+  const simulatingRoute = Boolean(
+    state.movementRunning && state.routeWaypoints.length > 0
+  );
+  if (container.classList) {
+    container.classList.toggle('simulating', simulatingRoute);
+    container.classList.toggle('paused',
+      simulatingRoute && state.movementPaused);
+  }
+  const displayPoints = simulatingRoute
+    ? state.routeWaypoints
+    : state.runWaypoints;
+
+  if (displayPoints.length > 0) {
+    container.appendChild(buildWaypointHeader(simulatingRoute));
+    if (!state.waypointListCollapsed) {
+      container.appendChild(buildWaypointList(displayPoints, simulatingRoute));
+    }
   }
 
   const actions = document.createElement('div');

@@ -179,6 +179,8 @@ function pushRunWaypoints(message, kind) {
         }
         updateMovementSimulationLine(result.data);
         updatePlannedRoute(result.data);
+        syncRouteProgress(result.data);
+        updateMapRouteControl();
         if (message) {
           setStatus(message, kind);
         }
@@ -299,6 +301,8 @@ function startMovementSimulation() {
       state.movementRunning = Boolean(result.data.running);
       state.movementPaused = false;
       byId('movement-pause-button').textContent = 'Pause';
+      syncRouteProgress(result.data);
+      updateMapRouteControl();
       if (state.movementRunning && result.data.current) {
         beginDeviceTrail(result.data.current);
         setMapView([result.data.current.lat, result.data.current.lon],
@@ -328,6 +332,8 @@ function stopMovementSimulation() {
       }
       state.movementRunning = false;
       state.movementPaused = false;
+      state.routeWaypoints = [];
+      state.routeIndex = null;
       byId('movement-pause-button').textContent = 'Pause';
       followDevice = false;
       trackDeviceOnStatus(result.data);
@@ -335,6 +341,7 @@ function stopMovementSimulation() {
       clearPlannedRoute();
       setDevicePulse(false);
       updateActionState();
+      updateMapRouteControl();
       refreshDeviceStatuses();
       setStatus('Movement simulation stopped.', 'success');
     });
@@ -355,6 +362,8 @@ function toggleMovementSimulationPause() {
       state.movementPaused = Boolean(result.data.paused);
       byId('movement-pause-button').textContent =
         state.movementPaused ? 'Resume' : 'Pause';
+      syncRouteProgress(result.data);
+      updateMapRouteControl();
       updateMovementSimulationLine(result.data);
       updateActionState();
       setStatus(
@@ -883,10 +892,13 @@ function syncStoppedMovementSimulation() {
   if (!state.movementRunning) return;
   state.movementRunning = false;
   state.movementPaused = false;
+  state.routeWaypoints = [];
+  state.routeIndex = null;
   byId('movement-pause-button').textContent = 'Pause';
   clearPlannedRoute();
   setDevicePulse(false);
   updateActionState();
+  updateMapRouteControl();
   call('movement_simulation_status').then(function (statusResult) {
     if (statusResult.ok && !state.movementRunning) {
       updateMovementSimulationLine(statusResult.data);
@@ -918,6 +930,29 @@ function syncRunWaypoints(data) {
   setRunWaypoints(remaining);
 }
 
+// Live progress from the active run: the full ordered route and the
+// index of the waypoint it walks toward. A name already known for the
+// same coordinates is carried over, so the list keeps its labels.
+function syncRouteProgress(data) {
+  if (data && data.running && Array.isArray(data.route_waypoints) &&
+      data.route_waypoints.length) {
+    const known = state.routeWaypoints.concat(state.runWaypoints);
+    state.routeWaypoints = data.route_waypoints.map(function (point) {
+      const next = {latitude: point.lat, longitude: point.lon};
+      const match = known.filter(function (candidate) {
+        return candidate.latitude === next.latitude &&
+          candidate.longitude === next.longitude;
+      })[0];
+      if (match && match.name) next.name = match.name;
+      return next;
+    });
+    state.routeIndex = data.route_index != null ? data.route_index : 0;
+  } else if (data && !data.running) {
+    state.routeWaypoints = [];
+    state.routeIndex = null;
+  }
+}
+
 function sameRoute(a, b) {
   if (a.length !== b.length) return false;
   return a.every(function (point, index) {
@@ -934,6 +969,8 @@ function applyMovementSimulationStatus(data) {
   trackDeviceOnStatus(data);
   updatePlannedRoute(data);
   syncRunWaypoints(data);
+  syncRouteProgress(data);
+  updateMapRouteControl();
   if (followDevice && data.current) {
     map.panTo([data.current.lat, data.current.lon]);
   }

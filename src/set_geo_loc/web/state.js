@@ -48,6 +48,14 @@ const state = {
   // The run's route: an ordered list of {latitude, longitude} waypoints
   // the simulation visits in order; without one it wanders freely.
   runWaypoints: [],
+  // The full ordered route reported by the active simulation, with any
+  // .name carried over from runWaypoints; drives live progress marking.
+  routeWaypoints: [],
+  // The 0-based index of the waypoint the active run walks toward, -1
+  // while it loops back to the start point, or null when no route runs.
+  routeIndex: null,
+  // True while the floating waypoint list is collapsed to its header.
+  waypointListCollapsed: false,
   // True while the map is in route draw mode: a map click appends a
   // waypoint instead of pinning a search result.
   routeDrawMode: false,

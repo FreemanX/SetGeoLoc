@@ -491,6 +491,8 @@ def test_movement_simulation_status_before_any_run_is_idle(tmp_path):
             "planned_path": [],
             "destination": None,
             "waypoints": [],
+            "route_waypoints": [],
+            "route_index": None,
             "error": None,
             "udid": None,
             "step_seconds": 3.0,

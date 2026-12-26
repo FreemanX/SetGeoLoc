@@ -711,10 +711,82 @@ button.remove.armed {
   background: var(--panel);
 }
 
+/* An active route run tints the panel border green; a paused one turns
+   it to the accent, so the run's state reads at a glance. */
+.map-route-control.simulating {
+  border-color: var(--success);
+}
+
+.map-route-control.simulating.paused {
+  border-color: var(--accent);
+}
+
 .map-route-actions {
   display: flex;
   flex-wrap: wrap;
   gap: 4px;
+}
+
+.map-waypoint-header {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 4px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.map-waypoint-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* A compact borderless chevron: the whole header row is only 11px tall,
+   so the button must not add panel padding of its own. */
+.map-route-control .map-waypoint-toggle {
+  flex-shrink: 0;
+  width: 16px;
+  padding: 0;
+  border: none;
+  background: none;
+  color: var(--text-secondary);
+  font-size: 11px;
+  line-height: 1;
+}
+
+.map-route-control .map-waypoint-toggle:hover:not(:disabled) {
+  border-color: transparent;
+  background: none;
+  color: var(--accent);
+}
+
+/* The live marker of an active run: a green dot that pulses while the
+   run moves and holds still, in the accent color, while it is paused. */
+.route-live-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--success);
+  flex-shrink: 0;
+  animation: route-live-pulse 1.4s ease-in-out infinite;
+}
+
+.map-route-control.simulating.paused .route-live-dot {
+  background: var(--accent);
+  animation: none;
+}
+
+@keyframes route-live-pulse {
+  0%, 100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.35;
+  }
 }
 
 .map-waypoint-list {
@@ -742,6 +814,32 @@ button.remove.armed {
 
 .map-waypoint-item.drag-over {
   outline: 1px solid var(--accent);
+}
+
+/* Live progress rows: a visited stop dims and loses its grip and remove
+   button, the stop being walked toward is highlighted. */
+.map-waypoint-item.visited {
+  opacity: 0.55;
+}
+
+.map-waypoint-item.visited .waypoint-grip,
+.map-waypoint-item.visited .waypoint-remove {
+  visibility: hidden;
+}
+
+.map-waypoint-item.active-target {
+  background: var(--row-current);
+  outline: 1px solid var(--accent);
+}
+
+/* Fixed width so the coordinate column stays aligned whether the row
+   shows the arrow of the active target or nothing. */
+.waypoint-leg-badge {
+  width: 8px;
+  flex-shrink: 0;
+  text-align: center;
+  font-weight: 600;
+  color: var(--accent);
 }
 
 .waypoint-grip {
