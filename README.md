@@ -17,8 +17,11 @@ locations.
   device, missing Xcode).
 - Find a place by name (searched online through Nominatim) or paste
   coordinates; the top result is pinned on the map and the name field is
-  prefilled right away (a raw coordinate pin keeps the name field as it
-  was), the dropdown switches the pin, and one click adds it.
+  prefilled right away, the dropdown switches the pin, and one click adds
+  it. Clicking the map pins that point (normalizing coordinates across the
+  antimeridian) and resolves a readable place name through Nominatim
+  reverse geocoding in the background, prefilling the name field (unless
+  you already typed one), the pin popup, waypoint labels and route hints.
   Go activates as soon as a point is pinned or valid `lat, lon`
   coordinates are entered, sending that point to the device without
   saving it.
@@ -39,11 +42,15 @@ locations.
 - Interactive map above the table (Leaflet, bundled locally, no API keys):
   street and satellite tiles, a marker per saved location, an accent dot
   for the device's set position (pulsing while moving, with a dashed trail
-  and a green planned-route preview ahead), a click on the map pins that
-  point, and Hide map collapses it. A locate button jumps to the device's
-  set location and tracks it, and clicking a table row fits the view to
-  that location and the device point. Sort, map state, tile layer, and
-  simulation preferences persist across restarts.
+  and a green planned-route preview ahead), and Hide map collapses it.
+  Clicking the map pins that point and opens a themed action popup (**Go
+  here**, **Set dest**, **+ Waypoint**, **Copy coords**, **Clear pin**).
+  A saved-location pin that is the iPhone's current position carries a
+  **Current device location** badge and hides the redundant **Set dest**
+  action, as does that row's `...` menu. A locate button jumps to the
+  device's set location and tracks it, and clicking a table row fits the
+  view to that location and the device point. Sort, map state, tile layer,
+  and simulation preferences persist across restarts.
 - Filter saved locations by name, timezone or tag, or click a column header
   (name, latitude, longitude, timezone, local time) to sort the table;
   the timezone column also shows each location's UTC offset. Star a
@@ -61,7 +68,16 @@ locations.
 - **Saved routes**: save the current waypoints or GPX route under a name,
   then load, rename, delete or reverse them from **Advanced settings**;
   build a route from saved locations through a row menu or a map popup.
-  Map waypoints drag to move and click to remove.
+  The bottom-left on-map route control toggles **Draw route** / **Done
+  drawing** (clicking the map then appends waypoints directly), **Reverse**
+  and **Clear**, with a collapsible, drag-to-reorder floating waypoint
+  list. Clicking a waypoint marker opens its action popup (**↑ Earlier**,
+  **↓ Later**, **Remove**); dragging a waypoint marker moves it. During a
+  movement simulation the floating waypoint panel shows live progress (a
+  live indicator dot, an active leg header like `Moving: #1 → #2`, `✓` on
+  visited stops and a highlighted active target), and map markers keep
+  their original 1-based route numbers without renumbering as stops are
+  reached.
 - The map/table **splitter** drags to resize the split. Drop a `.gpx` or
   `.json` file on the window to import it. Keyboard shortcuts: `⌘F`
   focuses the filter, `⌘K` the place search, `Space` pauses or resumes an
@@ -69,11 +85,14 @@ locations.
   or the route name form.
 - External edits to `locations.db` on disk automatically refresh the
   table (and backend events push live status/store updates to the UI).
-- Movement simulation: after applying a location, simulate movement from
-  that position at a chosen speed (0.5–160 km/h, adjustable live) with a
-  configurable **step interval** (1–10 s), **Pause/Resume** (preserving
-  distance and elapsed time) and **Stop** (which cancels in-flight
-  `devicectl` calls). Follows real roads with **routing profiles**
+- Movement simulation: simulate movement from the device's current applied
+  location, or draw waypoints / set a destination and press **Start**
+  directly without clicking Go first (the run then starts at waypoint #1
+  and keeps every waypoint number intact on both the map and the floating
+  panel). Movement runs at a chosen speed (0.5–160 km/h, adjustable live)
+  with a configurable **step interval** (1–10 s), **Pause/Resume**
+  (preserving distance and elapsed time) and **Stop** (which cancels
+  in-flight `devicectl` calls). Follows real roads with **routing profiles**
   (Driving, Walking, Cycling, Custom URL), background leg pre-fetching
   and smooth road snap-in, and shows the remaining distance and ETA while
   it runs. The device list shows a per-device status, and **Apply to all
@@ -157,6 +176,9 @@ opens the window.
 ## Development
 
     uv run pytest
+
+The suite includes headless-Chrome end-to-end tests that drive the real
+frontend; they skip automatically when Chrome is not installed.
 
 ## License
 
