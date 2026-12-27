@@ -764,6 +764,98 @@ def test_route_index_advances_and_loops_back_to_the_start():
     assert player.status()["route_index"] is None
 
 
+def test_start_from_waypoint_one_keeps_the_whole_route_and_heads_to_two():
+    # A run that begins on waypoint #1 (the device had no position) keeps
+    # every stop in route_waypoints and walks toward #2, so the map and
+    # the panel keep the stops' original 1-based numbers.
+    waypoints = [(35.001, 139.0), (35.002, 139.0), (35.003, 139.0)]
+    parked = threading.Event()
+    released = threading.Event()
+
+    def sleep(seconds):
+        if not parked.is_set():
+            parked.set()
+            released.wait(timeout=5.0)
+            parked.clear()
+
+    player = MovementSimulation(
+        set_position=RecordingSetter(),
+        rng=random.Random(1),
+        sleep=sleep,
+        clock=lambda: 0.0,
+        plan_dest=lambda lat, lon, dlat, dlon, speed: [(lat, lon), (dlat, dlon)],
+    )
+
+    player.start("UDID", waypoints[0][0], waypoints[0][1], 36.0,
+                 waypoints=waypoints, start_waypoint_index=1)
+    assert parked.wait(timeout=2.0)
+    status = player.status()
+    assert status["route_waypoints"] == [
+        {"lat": lat, "lon": lon} for lat, lon in waypoints
+    ]
+    assert status["route_index"] == 1
+    assert status["waypoints"] == [
+        {"lat": lat, "lon": lon} for lat, lon in waypoints[1:]
+    ]
+    assert status["destination"] == {"lat": 35.002, "lon": 139.0}
+
+    released.set()
+    player.request_stop()
+    wait_until_stopped(player)
+
+
+def test_route_starting_on_waypoint_one_loops_back_to_it_and_on_to_two():
+    # A looping route that began on waypoint #1 returns to #1's position
+    # and then heads straight to #2, without a redundant zero-length leg
+    # to #1: route_index reads 1, 2, -1, 1, 2, never 0 after the loop.
+    waypoints = [(35.0, 139.0), (35.0001, 139.0), (35.0002, 139.0)]
+    indexes = []
+    holder = {}
+
+    def sleep(seconds):
+        indexes.append(holder["player"].status()["route_index"])
+        if len(indexes) >= 5:
+            holder["player"].request_stop()
+
+    player = MovementSimulation(
+        set_position=RecordingSetter(),
+        rng=random.Random(1),
+        sleep=sleep,
+        clock=lambda: 0.0,
+        plan_dest=lambda lat, lon, dlat, dlon, speed: [(lat, lon), (dlat, dlon)],
+    )
+    holder["player"] = player
+
+    player.start("UDID", waypoints[0][0], waypoints[0][1], 36.0,
+                 waypoints=waypoints, start_waypoint_index=1, loop=True)
+    wait_until_stopped(player)
+    assert indexes == [1, 2, -1, 1, 2]
+    assert player.status()["route_index"] is None
+
+
+def test_start_rejects_an_invalid_start_waypoint_index():
+    # A start index outside the route is a caller bug, not a silent
+    # reset; a run without waypoints ignores the index.
+    player = MovementSimulation(
+        set_position=RecordingSetter(),
+        rng=random.Random(1),
+        sleep=lambda seconds: None,
+        clock=lambda: 0.0,
+    )
+    waypoints = [(35.001, 139.0), (35.002, 139.0)]
+    with pytest.raises(ValueError):
+        player.start("UDID", 35.0, 139.0, 36.0, waypoints=waypoints,
+                     start_waypoint_index=2)
+    with pytest.raises(ValueError):
+        player.start("UDID", 35.0, 139.0, 36.0, waypoints=waypoints,
+                     start_waypoint_index=-1)
+    with pytest.raises(ValueError):
+        player.start("UDID", 35.0, 139.0, 36.0, waypoints=waypoints,
+                     start_waypoint_index="1")
+    # No route: there is no index to validate and the run starts free.
+    player.start("UDID", 35.0, 139.0, 36.0, start_waypoint_index=3)
+    player.request_stop()
+    wait_until_stopped(player)
 def test_set_waypoints_replaces_the_route_live_during_an_active_run():
     gate = GatedSleep()
     player = MovementSimulation(

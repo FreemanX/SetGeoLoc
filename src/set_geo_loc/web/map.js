@@ -1001,13 +1001,27 @@ let routePreview = null;
 // A numbered waypoint marker: drag to move it, click to open its own
 // options (move earlier/later, remove).
 
-function waypointPopup(point, index) {
+// The offset that turns an index in the remaining run waypoints into the
+// stop's original 1-based route number. Reached stops stay on the route
+// (routeWaypoints), so while a run walks toward stop N the markers must
+// keep counting from N + 1 instead of restarting at 1.
+
+function waypointDisplayOffset() {
+  if (state.movementRunning && state.routeWaypoints.length > 0 &&
+      state.routeIndex !== null && state.routeIndex > 0) {
+    return state.routeIndex;
+  }
+  return 0;
+}
+
+function waypointPopup(point, index, displayNumber) {
   const popup = document.createElement('div');
   const header = document.createElement('div');
   header.className = 'popup-header';
   const title = document.createElement('strong');
   title.className = 'popup-title';
-  title.textContent = 'Waypoint #' + (index + 1) +
+  const number = displayNumber != null ? displayNumber : index + 1;
+  title.textContent = 'Waypoint #' + number +
     (point.name ? ' \u00b7 ' + point.name : '');
   const coords = document.createElement('div');
   coords.className = 'popup-coords';
@@ -1054,13 +1068,15 @@ function waypointPopup(point, index) {
 function renderWaypointMarkers() {
   if (!waypointLayer) return;
   waypointLayer.clearLayers();
+  const offset = waypointDisplayOffset();
   state.runWaypoints.forEach(function (point, index) {
+    const displayNumber = offset + index + 1;
     const marker = L.marker([point.latitude, point.longitude], {
       draggable: true,
       title: 'Drag to move, click for waypoint options',
       icon: L.divIcon({
         className: 'map-marker waypoint',
-        html: String(index + 1),
+        html: String(displayNumber),
         iconSize: [18, 18],
         iconAnchor: [9, 9],
       }),
@@ -1068,7 +1084,8 @@ function renderWaypointMarkers() {
     // A drag moves the point, a click opens its options. Minimal test
     // stubs return a marker without bindPopup/on, so guard each wire.
     if (marker && typeof marker.bindPopup === 'function') {
-      marker.bindPopup(waypointPopup(point, index), MAP_POPUP_OPTIONS);
+      marker.bindPopup(waypointPopup(point, index, displayNumber),
+        MAP_POPUP_OPTIONS);
     }
     if (marker && typeof marker.on === 'function') {
       marker.on('dragend', function () {

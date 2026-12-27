@@ -238,6 +238,11 @@ class MovementSimulation:
         # bookkeeping (elapsed time excludes paused stretches).
         self._waypoints = []
         self._waypoint_index = 0
+        # The route index a run began on: normally 0, but 1 when the
+        # device had no position and the route's first waypoint became
+        # the start. A looping run returns here instead of always to 0,
+        # so the first stop is not walked twice.
+        self._start_waypoint_index = 0
         # True while a looping run heads back to its start point; the
         # route restarts from its first waypoint once it gets there.
         self._returning = False
@@ -273,7 +278,7 @@ class MovementSimulation:
 
     def start(self, udid, latitude, longitude, speed_kmh, dest=None, loop=False,
               natural_motion=False, stationary_drift=False, gpx_points=None,
-              waypoints=None, step_seconds=None):
+              waypoints=None, step_seconds=None, start_waypoint_index=0):
         """Start a run from the given position; stops any active run.
 
         With waypoints (a list of (lat, lon)), the run follows planned
@@ -292,6 +297,11 @@ class MovementSimulation:
         step_seconds overrides the step interval for this run; None uses
         STEP_SECONDS. It must lie within [STEP_MIN_SECONDS,
         STEP_MAX_SECONDS].
+
+        start_waypoint_index is the route index the run begins on: 1 when
+        the device had no position and the route's first waypoint became
+        the start. The whole route is still reported, so the markers keep
+        their original 1-based numbers.
         """
         if step_seconds is None:
             step_seconds = STEP_SECONDS
@@ -307,6 +317,12 @@ class MovementSimulation:
             gpx_path = RoadPath(gpx_list)
             if gpx_path.total_m <= 0.0:
                 raise ValueError("GPX route has no length.")
+        route = self._route(waypoints, dest)
+        if route and (
+            not isinstance(start_waypoint_index, int)
+            or not 0 <= start_waypoint_index < len(route)
+        ):
+            raise ValueError("Invalid start waypoint index.")
         self.stop()
         with self._lock:
             self._running = True
@@ -326,11 +342,17 @@ class MovementSimulation:
             self._path = None
             self._leg_total = None
             self._leg_traveled = 0.0
-            self._waypoints = self._route(waypoints, dest)
-            self._waypoint_index = 0
+            self._waypoints = route
+            if self._waypoints:
+                self._waypoint_index = start_waypoint_index
+                self._start_waypoint_index = start_waypoint_index
+                self._target = self._waypoints[self._waypoint_index]
+            else:
+                self._waypoint_index = 0
+                self._start_waypoint_index = 0
+                self._target = None
             self._returning = False
             self._loop = bool(loop)
-            self._target = self._waypoints[0] if self._waypoints else None
             self._paused = False
             self._pause_started = None
             self._pause_offset = 0.0
@@ -434,6 +456,7 @@ class MovementSimulation:
         with self._lock:
             self._waypoints = route
             self._waypoint_index = 0
+            self._start_waypoint_index = 0
             self._returning = False
             self._target = route[0] if route else None
             if route:
@@ -756,8 +779,8 @@ class MovementSimulation:
                 # over and the run wanders.
                 self._end_route()
                 return
-            self._waypoint_index = 0
-            self._target = self._waypoints[0]
+            self._waypoint_index = self._start_waypoint_index
+            self._target = self._waypoints[self._waypoint_index]
             return
         index = self._waypoint_index + 1
         if index < len(self._waypoints):
@@ -790,7 +813,7 @@ class MovementSimulation:
         ends here, so there is no next leg to plan.
         """
         if self._returning:
-            return self._waypoints[0]
+            return self._waypoints[self._start_waypoint_index]
         index = self._waypoint_index + 1
         if index < len(self._waypoints):
             return self._waypoints[index]

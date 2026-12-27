@@ -1630,13 +1630,13 @@ def test_start_movement_simulation_from_waypoint_one_without_go(app):
     browser = app.browser
     open_app(browser, app.url)
 
-    # No location has been applied to the device. Draw a 2-waypoint
+    # No location has been applied to the device. Draw a 3-waypoint
     # route and start the run straight away: no Go click first.
-    _add_waypoints_via_draw(browser, [(0.45, 0.25), (0.65, 0.45)])
+    _add_waypoints_via_draw(browser, [(0.45, 0.25), (0.70, 0.40), (0.50, 0.55)])
     waypoints = browser.eval(
         "state.runWaypoints.map(p => [p.latitude, p.longitude])"
     )
-    assert len(waypoints) == 2, waypoints
+    assert len(waypoints) == 3, waypoints
 
     browser.click("#movement-start-button")
     browser.wait(
@@ -1658,25 +1658,38 @@ def test_start_movement_simulation_from_waypoint_one_without_go(app):
     assert latitude_arg.split("=")[1] == "%.6f" % waypoints[0][0]
     assert longitude_arg.split("=")[1] == "%.6f" % waypoints[0][1]
 
-    # The panel tracks the remaining route: waypoint #1 is behind the
-    # run, so only waypoint #2 remains and it is the active target.
+    # The panel keeps every stop: waypoint #1 is behind the run (visited,
+    # check mark) and #2 is the active target, so the header names the
+    # leg #1 -> #2. The map markers keep their original numbers too: the
+    # remaining stops are #2 and #3, never renumbered to 1 and 2.
     browser.wait(
-        "document.querySelectorAll('.map-waypoint-item').length === 1",
+        "document.querySelectorAll('.map-waypoint-item').length === 3",
         5000,
     )
     panel = browser.eval(
         "(() => ({"
         " count: document.querySelectorAll('.map-waypoint-item').length,"
+        " nums: Array.from(document.querySelectorAll('.map-waypoint-item .waypoint-num'))"
+        "   .map(n => n.textContent),"
+        " visited: Array.from(document.querySelectorAll('.map-waypoint-item'))"
+        "   .map(i => i.classList.contains('visited')),"
         " active: Array.from(document.querySelectorAll('.map-waypoint-item'))"
         "   .map(i => i.classList.contains('active-target')),"
         " title: document.querySelector('.map-waypoint-title').textContent,"
-        " route: state.routeWaypoints.map(p => [p.latitude, p.longitude])"
+        " route: state.routeWaypoints.map(p => [p.latitude, p.longitude]),"
+        " markers: Array.from(document.querySelectorAll('.map-marker.waypoint'))"
+        "   .map(m => m.textContent),"
+        " index: state.routeIndex"
         "}))()"
     )
-    assert panel["count"] == 1, panel
-    assert panel["active"] == [True], panel
-    assert panel["title"] == "Moving: Start \u2192 #1", panel
-    assert panel["route"] == [waypoints[1]], panel
+    assert panel["count"] == 3, panel
+    assert panel["nums"] == ["\u2713", "2", "3"], panel
+    assert panel["visited"] == [True, False, False], panel
+    assert panel["active"] == [False, True, False], panel
+    assert panel["title"] == "Moving: #1 \u2192 #2", panel
+    assert panel["route"] == waypoints, panel
+    assert panel["index"] == 1, panel
+    assert panel["markers"] == ["2", "3"], panel
 
     browser.click("#movement-stop-button")
     browser.wait(
@@ -1684,5 +1697,79 @@ def test_start_movement_simulation_from_waypoint_one_without_go(app):
         ".indexOf('Stopped') >= 0",
         10000,
     )
+
+    assert_no_browser_errors(browser)
+
+
+def test_reaching_waypoint_one_keeps_the_remaining_marker_numbers(app):
+    browser = app.browser
+    open_app(browser, app.url)
+
+    # Apply a saved location so the run has a device position to start
+    # from: the route's first leg runs from there to waypoint #1.
+    browser.click(".location-actions button", index=0)
+    browser.wait("state.devicePosition !== null", 10000)
+    device = browser.eval(
+        "({latitude: state.devicePosition.latitude,"
+        " longitude: state.devicePosition.longitude})"
+    )
+
+    # A three-stop route whose first stop is the device's own position:
+    # the run reaches #1 on its first step and advances route_index from
+    # 0 to 1, then walks on toward #2.
+    route = [
+        [device["latitude"], device["longitude"]],
+        [device["latitude"] + 0.002, device["longitude"]],
+        [device["latitude"] + 0.004, device["longitude"]],
+    ]
+    browser.eval(
+        "setRunWaypoints(%s.map(p => ({latitude: p[0], longitude: p[1]})))"
+        % json.dumps(route)
+    )
+    browser.wait("state.runWaypoints.length === 3")
+
+    browser.click("#movement-start-button")
+    browser.wait(
+        "document.getElementById('movement-status').textContent"
+        ".indexOf('Running') >= 0",
+        10000,
+    )
+
+    # Waypoint #1 is reached: the map markers must NOT renumber, so the
+    # remaining stops still read #2 and #3 and match the floating panel.
+    browser.wait("state.routeIndex === 1", 15000)
+    reached = browser.eval(
+        "(() => ({"
+        " title: document.querySelector('.map-waypoint-title').textContent,"
+        " nums: Array.from(document.querySelectorAll('.map-waypoint-item .waypoint-num'))"
+        "   .map(n => n.textContent),"
+        " active: Array.from(document.querySelectorAll('.map-waypoint-item'))"
+        "   .map(i => i.classList.contains('active-target')),"
+        " markers: Array.from(document.querySelectorAll('.map-marker.waypoint'))"
+        "   .map(m => m.textContent)"
+        "}))()"
+    )
+    assert reached["title"] == "Moving: #1 \u2192 #2", reached
+    assert reached["nums"] == ["\u2713", "2", "3"], reached
+    assert reached["active"] == [False, True, False], reached
+    assert reached["markers"] == ["2", "3"], reached
+
+    browser.click("#movement-stop-button")
+    browser.wait(
+        "document.getElementById('movement-status').textContent"
+        ".indexOf('Stopped') >= 0",
+        10000,
+    )
+
+    # Once stopped the markers go idle and number from 1 again.
+    idle = browser.eval(
+        "(() => ({"
+        " markers: Array.from("
+        "   document.querySelectorAll('.map-marker.waypoint'))"
+        "   .map(m => m.textContent),"
+        " remaining: state.runWaypoints.length"
+        "}))()"
+    )
+    assert idle["markers"] == [str(i + 1) for i in range(idle["remaining"])], idle
 
     assert_no_browser_errors(browser)

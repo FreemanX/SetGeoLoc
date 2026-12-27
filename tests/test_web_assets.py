@@ -2157,6 +2157,107 @@ def test_reached_waypoints_drop_off_while_the_run_moves():
     assert result["unchanged"] == []
 
 
+def test_reached_waypoints_keep_their_original_marker_numbers():
+    # While a run walks toward stop N, the markers on the map keep the
+    # stops' original 1-based route numbers: the first remaining marker
+    # of a run at route_index 1 is #2, not #1.
+    statements = (
+        js_page()
+        + MAP_FIXTURES
+        + HANDLER_COLLECTOR
+        + "L.marker = function (latlng, opts) {\n"
+        + "  const marker = {latlng: latlng, opts: opts, popups: [],\n"
+        + "    bindPopup: function (popup) { marker.popups.push(popup);\n"
+        + "      return marker; },\n"
+        + "    addTo: function () { return this; }};\n"
+        + "  return marker;\n"
+        + "};\n"
+        + "const popupTitle = function (popup) {\n"
+        + "  return popup.childNodes[0].childNodes[0].textContent;\n"
+        + "};\n"
+        + "const snapshot = function () {\n"
+        + "  return {numbers: markers.map(function (m) {\n"
+        + "    return m.opts.icon.html; }),\n"
+        + "    titles: markers.map(function (m) {\n"
+        + "      return popupTitle(m.popups[0]); })};\n"
+        + "};\n"
+        + "state.routeWaypoints = [{latitude: 35.01, longitude: 139.01},\n"
+        + "  {latitude: 35.02, longitude: 139.02},\n"
+        + "  {latitude: 35.03, longitude: 139.03}];\n"
+        + "state.movementRunning = true;\n"
+        + "state.routeIndex = 1;\n"
+        + "state.runWaypoints = state.routeWaypoints.slice(1);\n"
+        + "renderWaypointMarkers();\n"
+        + "const first = snapshot();\n"
+        + "state.routeIndex = 2;\n"
+        + "state.runWaypoints = state.routeWaypoints.slice(2);\n"
+        + "renderWaypointMarkers();\n"
+        + "const last = snapshot();\n"
+        + "state.routeIndex = -1;\n"
+        + "state.runWaypoints = state.routeWaypoints.slice();\n"
+        + "renderWaypointMarkers();\n"
+        + "const looped = snapshot();\n"
+        + "state.movementRunning = false;\n"
+        + "state.routeWaypoints = [];\n"
+        + "state.routeIndex = null;\n"
+        + "state.runWaypoints = [];\n"
+        + "renderWaypointMarkers();\n"
+        + "console.log(JSON.stringify({first: first, last: last,\n"
+        + "  looped: looped, stopped: markers.length}));"
+    )
+    result = run_app_js(statements)
+    # Route index 1: the remaining stops are #2 and #3, on the map and in
+    # their popups.
+    assert result["first"]["numbers"] == ["2", "3"]
+    assert result["first"]["titles"] == ["Waypoint #2", "Waypoint #3"]
+    # Route index 2: only the last stop remains and it is #3.
+    assert result["last"]["numbers"] == ["3"]
+    assert result["last"]["titles"] == ["Waypoint #3"]
+    # A loop back to the start (route_index -1) and the idle state both
+    # number the markers from 1 again.
+    assert result["looped"]["numbers"] == ["1", "2", "3"]
+    assert result["stopped"] == 0
+
+
+def test_status_progress_renumbers_the_markers_without_a_route_change():
+    # A pure progress step (route_index 0 -> 1) must re-render the map
+    # markers even when the remaining waypoint list is unchanged and
+    # syncRunWaypoints short-circuits, so the markers cannot stay at 1, 2.
+    statements = (
+        js_page()
+        + MAP_FIXTURES
+        + HANDLER_COLLECTOR
+        + "L.marker = function (latlng, opts) {\n"
+        + "  const marker = {latlng: latlng, opts: opts, popups: [],\n"
+        + "    bindPopup: function (popup) { marker.popups.push(popup);\n"
+        + "      return marker; },\n"
+        + "    addTo: function () { return this; }};\n"
+        + "  return marker;\n"
+        + "};\n"
+        + "state.movementRunning = true;\n"
+        + "state.routeWaypoints = [{latitude: 35.01, longitude: 139.01},\n"
+        + "  {latitude: 35.02, longitude: 139.02},\n"
+        + "  {latitude: 35.03, longitude: 139.03}];\n"
+        + "state.runWaypoints = state.routeWaypoints.slice(1);\n"
+        + "state.routeIndex = 0;\n"
+        + "renderWaypointMarkers();\n"
+        + "const before = markers.map(function (m) {\n"
+        + "  return m.opts.icon.html; });\n"
+        + "applyMovementSimulationStatus({\n"
+        + "  running: true, route_index: 1,\n"
+        + "  route_waypoints: state.routeWaypoints.map(function (p) {\n"
+        + "    return {lat: p.latitude, lon: p.longitude}; }),\n"
+        + "  waypoints: state.runWaypoints.map(function (p) {\n"
+        + "    return {lat: p.latitude, lon: p.longitude}; })});\n"
+        + "const after = markers.map(function (m) {\n"
+        + "  return m.opts.icon.html; });\n"
+        + "console.log(JSON.stringify({before: before, after: after}));"
+    )
+    result = run_app_js(statements)
+    assert result["before"] == ["1", "2"]
+    assert result["after"] == ["2", "3"]
+
+
 def test_start_movement_simulation_sends_the_route_as_waypoints():
     statements = (
         js_page("'movement-speed': el({value: '10'}),\n"
@@ -5966,7 +6067,8 @@ def test_map_popup_options_autopan_reach_every_bind_popup():
     for call in (
         "marker.bindPopup(markerPopup(location), MAP_POPUP_OPTIONS)",
         "searchMarker.bindPopup(searchPinPopup(result), MAP_POPUP_OPTIONS)",
-        "marker.bindPopup(waypointPopup(point, index), MAP_POPUP_OPTIONS)",
+        "marker.bindPopup(waypointPopup(point, index, displayNumber),\n"
+        "        MAP_POPUP_OPTIONS)",
     ):
         assert call in js, call
 

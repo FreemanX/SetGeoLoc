@@ -1166,8 +1166,17 @@ def test_start_movement_simulation_from_waypoint_one_without_a_set_location(tmp_
     assert started["ok"] is True
     assert started["data"]["running"] is True
     assert started["data"]["start"] == {"lat": 35.0, "lon": 139.0}
-    # Point 1 became the start, so only the later points remain on the route.
+    # Waypoint #1 stays in the route (it is the run's start) and the run
+    # walks toward #2, so the map and the panel keep the stops' original
+    # 1-based numbers instead of renumbering #2 as #1.
     assert started["data"]["route_waypoints"] == [
+        {"lat": 35.0, "lon": 139.0},
+        {"lat": 35.1, "lon": 139.1},
+        {"lat": 35.2, "lon": 139.2},
+    ]
+    assert started["data"]["route_index"] == 1
+    # The remaining-only view drops the reached stop and keeps #2 and #3.
+    assert started["data"]["waypoints"] == [
         {"lat": 35.1, "lon": 139.1},
         {"lat": 35.2, "lon": 139.2},
     ]

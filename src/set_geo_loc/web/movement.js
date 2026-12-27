@@ -314,8 +314,11 @@ function startMovementSimulation() {
       state.movementRunning = Boolean(result.data.running);
       state.movementPaused = false;
       byId('movement-pause-button').textContent = 'Pause';
-      syncRunWaypoints(result.data);
+      // Route progress first: the marker numbers read state.routeIndex,
+      // and syncRunWaypoints renders them when the route changed.
       syncRouteProgress(result.data);
+      syncRunWaypoints(result.data);
+      renderWaypointMarkers();
       updateMapRouteControl();
       if (state.movementRunning && result.data.current) {
         beginDeviceTrail(result.data.current);
@@ -355,6 +358,7 @@ function stopMovementSimulation() {
       clearPlannedRoute();
       setDevicePulse(false);
       updateActionState();
+      renderWaypointMarkers();
       updateMapRouteControl();
       refreshDeviceStatuses();
       setStatus('Movement simulation stopped.', 'success');
@@ -912,6 +916,7 @@ function syncStoppedMovementSimulation() {
   clearPlannedRoute();
   setDevicePulse(false);
   updateActionState();
+  renderWaypointMarkers();
   updateMapRouteControl();
   call('movement_simulation_status').then(function (statusResult) {
     if (statusResult.ok && !state.movementRunning) {
@@ -989,8 +994,17 @@ function applyMovementSimulationStatus(data) {
   updateMovementSimulationLine(data);
   trackDeviceOnStatus(data);
   updatePlannedRoute(data);
-  syncRunWaypoints(data);
+  // Route progress first, so the markers read the new routeIndex;
+  // syncRunWaypoints renders them only when the remaining list changed,
+  // so a pure progress step (or a loop-back) needs its own render.
+  const previousIndex = state.routeIndex;
+  const previousLength = state.routeWaypoints.length;
   syncRouteProgress(data);
+  syncRunWaypoints(data);
+  if (state.routeIndex !== previousIndex ||
+      state.routeWaypoints.length !== previousLength) {
+    renderWaypointMarkers();
+  }
   updateMapRouteControl();
   if (followDevice && data.current) {
     map.panTo([data.current.lat, data.current.lon]);
@@ -1003,6 +1017,8 @@ function applyMovementSimulationStatus(data) {
     followDevice = false;
     setDevicePulse(false);
     updateActionState();
+    renderWaypointMarkers();
+    updateMapRouteControl();
     if (data.error) {
       setStatus('Movement simulation stopped: ' + data.error, 'error');
     } else {

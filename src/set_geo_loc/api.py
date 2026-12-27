@@ -964,16 +964,24 @@ class Api:
                 )
             with self._position_lock:
                 last_applied = self._last_applied.get(udid)
+            start_waypoint_index = 0
             if last_applied is not None:
                 # The device already has a position: start from it and
                 # keep the whole route, so the first leg runs from the
                 # current location to point 1.
                 latitude, longitude = last_applied
             elif route:
-                # No position set yet: the first waypoint is the start,
-                # and the rest of the route is walked from there.
+                # No position set yet: the first waypoint is the start.
+                # Keep it in the route (it is already reached) and begin
+                # on the second stop, so the map and the panel keep the
+                # stops' original 1-based numbers.
                 latitude, longitude = route[0]
-                route = route[1:]
+                if len(route) >= 2:
+                    start_waypoint_index = 1
+                else:
+                    # A lone waypoint is a destination: start there and
+                    # move freely from there.
+                    route = None
             elif dest is not None:
                 # A lone destination is a route of one: start on it and
                 # move freely from there.
@@ -998,6 +1006,8 @@ class Api:
                 options["gpx_points"] = gpx
             if route:
                 options["waypoints"] = route
+            if start_waypoint_index > 0:
+                options["start_waypoint_index"] = start_waypoint_index
             if step is not None:
                 options["step_seconds"] = step
             self._movement_simulation.start(udid, latitude, longitude, speed, **options)
