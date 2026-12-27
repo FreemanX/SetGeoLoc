@@ -1131,6 +1131,108 @@ def test_start_movement_simulation_needs_the_position_of_the_same_device(tmp_pat
     assert "Set a location first" in result["error"]
 
 
+def test_start_movement_simulation_from_waypoint_one_without_a_set_location(tmp_path):
+    # With no location set on the device, a route starts at its first
+    # waypoint and walks the rest from there. A real player proves the
+    # first devicectl push is that waypoint and that the app's own
+    # device_position() tracks the run.
+    import threading
+
+    entered = threading.Event()
+    release = threading.Event()
+
+    class BlockingRunner(FakeRunner):
+        def __call__(self, argv):
+            result = super().__call__(argv)
+            if "coordinate" in argv and not entered.is_set():
+                entered.set()
+                release.wait(timeout=5.0)
+            return result
+
+    runner = BlockingRunner()
+    api = make_api(tmp_path, runner=runner)
+    api._movement_simulation = MovementSimulation(
+        set_position=api._set_simulated_position,
+        rng=random.Random(9),
+        sleep=lambda seconds: None,
+        clock=lambda: 0.0,
+    )
+
+    started = api.start_movement_simulation(
+        UDID, "10",
+        waypoints=[[35.0, 139.0], [35.1, 139.1], [35.2, 139.2]],
+    )
+
+    assert started["ok"] is True
+    assert started["data"]["running"] is True
+    assert started["data"]["start"] == {"lat": 35.0, "lon": 139.0}
+    # Point 1 became the start, so only the later points remain on the route.
+    assert started["data"]["route_waypoints"] == [
+        {"lat": 35.1, "lon": 139.1},
+        {"lat": 35.2, "lon": 139.2},
+    ]
+
+    # The run's very first devicectl push is waypoint #1.
+    assert entered.wait(timeout=2.0)
+    argv = runner.calls[-1]
+    assert "--latitude=35.000000" in argv
+    assert "--longitude=139.000000" in argv
+
+    release.set()
+    api.stop_movement_simulation()
+    # The push recorded the device, so the no-udid lookup tracks the run.
+    assert api._last_udid == UDID
+    assert api.device_position()["data"] is not None
+
+
+def test_start_movement_simulation_from_a_lone_destination_without_a_set_location(tmp_path):
+    # A lone destination is a route of one: with no location set it
+    # becomes the start and no dest option is forwarded.
+    movement_simulation = KwargsMovementSimulation()
+    api = make_api(tmp_path, movement_simulation=movement_simulation)
+
+    result = api.start_movement_simulation(UDID, "10", "35.0", "139.0")
+
+    assert result["ok"] is True
+    assert movement_simulation.start_calls == [(UDID, 35.0, 139.0, 10.0)]
+    assert movement_simulation.kwargs == {}
+
+
+def test_start_movement_simulation_with_waypoints_keeps_the_current_start(tmp_path):
+    # A set location stays the start and every waypoint (including the
+    # first) is kept, so the run travels from the current location to
+    # point 1 and on.
+    movement_simulation = KwargsMovementSimulation()
+    api = make_api(tmp_path, movement_simulation=movement_simulation)
+    set_a_location(api, lat="34.0", lon="138.0")
+
+    result = api.start_movement_simulation(
+        UDID, "10", waypoints=[[35.0, 139.0], [35.1, 139.1]]
+    )
+
+    assert result["ok"] is True
+    assert movement_simulation.start_calls == [(UDID, 34.0, 138.0, 10.0)]
+    assert movement_simulation.kwargs == {
+        "waypoints": [(35.0, 139.0), (35.1, 139.1)],
+    }
+
+
+def test_start_movement_simulation_without_a_location_or_route_still_fails(tmp_path):
+    # No set location and no waypoints or destination: there is nowhere
+    # to start, so the original failure stands.
+    movement_simulation = KwargsMovementSimulation()
+    api = make_api(tmp_path, movement_simulation=movement_simulation)
+
+    no_route = api.start_movement_simulation(UDID, "10")
+    empty_route = api.start_movement_simulation(UDID, "10", waypoints=[])
+
+    assert no_route["ok"] is False
+    assert "Set a location first" in no_route["error"]
+    assert empty_route["ok"] is False
+    assert "Set a location first" in empty_route["error"]
+    assert movement_simulation.start_calls == []
+
+
 def test_device_position_is_per_device(tmp_path):
     api = make_api(tmp_path)
     location_a = api.add_location("A", "35.0", "139.0")["data"]["id"]

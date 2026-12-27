@@ -214,8 +214,9 @@ class Api:
         # The positions this app last successfully set, per device udid,
         # plus the most recently set device. devicectl cannot report a
         # device's active simulation or real GPS position, so the
-        # movement simulation can only start from a position the app set
-        # itself (and cleared positions are forgotten).
+        # movement simulation starts from a position the app set itself
+        # when there is one, and otherwise from a route's first waypoint
+        # (cleared positions are forgotten).
         self._position_lock = threading.Lock()
         self._last_applied = {}
         self._last_udid = None
@@ -918,14 +919,18 @@ class Api:
                        dest_longitude=None, loop=False, natural_motion=False,
                        stationary_drift=False, gpx_points=None, waypoints=None,
                        step_seconds=None):
-        """Start the movement simulation from the last applied position.
+        """Start the movement simulation, from the last applied position
+        when the device has one.
 
-        There is no start-from argument on purpose: devicectl cannot report
-        the device's active simulation or real GPS position, so the only
-        meaningful start is the position this app set last. With a
-        destination, or a list of waypoints, the run follows planned roads
-        through them and keeps moving once the route is done (or loops
-        back to the start when loop is set).
+        devicectl cannot report a device's active simulation or real GPS
+        position, so when this app has already set a position on the
+        device the run starts there. When it has not, the run starts at
+        the route's first waypoint (or the lone destination), so a route
+        can be walked without setting a location first; with neither
+        there is nowhere to start and the start fails. With a
+        destination, or a list of waypoints, the run follows planned
+        roads through them and keeps moving once the route is done (or
+        loops back to the start when loop is set).
 
         natural_motion adds per-step speed variation and brief pauses at
         sharp turns; stationary_drift keeps the device wandering near the
@@ -933,10 +938,6 @@ class Api:
         with the imported route; step_seconds overrides the step interval
         (within [STEP_MIN_SECONDS, STEP_MAX_SECONDS]).
         """
-        with self._position_lock:
-            last_applied = self._last_applied.get(udid)
-        if last_applied is None:
-            return _fail("No location set on the device. Set a location first.")
         try:
             speed = _to_ranged_float(
                 speed_kmh, "Speed (km/h)", SPEED_MIN_KMH, SPEED_MAX_KMH
@@ -955,7 +956,31 @@ class Api:
             route = None
             if waypoints:
                 route = _waypoint_coordinates(waypoints)
-            latitude, longitude = last_applied
+            step = None
+            if step_seconds is not None:
+                step = _to_ranged_float(
+                    step_seconds, "Step interval (s)",
+                    STEP_MIN_SECONDS, STEP_MAX_SECONDS,
+                )
+            with self._position_lock:
+                last_applied = self._last_applied.get(udid)
+            if last_applied is not None:
+                # The device already has a position: start from it and
+                # keep the whole route, so the first leg runs from the
+                # current location to point 1.
+                latitude, longitude = last_applied
+            elif route:
+                # No position set yet: the first waypoint is the start,
+                # and the rest of the route is walked from there.
+                latitude, longitude = route[0]
+                route = route[1:]
+            elif dest is not None:
+                # A lone destination is a route of one: start on it and
+                # move freely from there.
+                latitude, longitude = dest
+                dest = None
+            else:
+                return _fail("No location set on the device. Set a location first.")
             with self._position_lock:
                 self._accept_sim_position = True
             # Optional behaviour is only passed when set, so the default
@@ -973,11 +998,8 @@ class Api:
                 options["gpx_points"] = gpx
             if route:
                 options["waypoints"] = route
-            if step_seconds is not None:
-                options["step_seconds"] = _to_ranged_float(
-                    step_seconds, "Step interval (s)",
-                    STEP_MIN_SECONDS, STEP_MAX_SECONDS,
-                )
+            if step is not None:
+                options["step_seconds"] = step
             self._movement_simulation.start(udid, latitude, longitude, speed, **options)
             return _ok(self._movement_simulation.status())
         except Exception as exc:
@@ -1230,6 +1252,7 @@ class Api:
         with self._position_lock:
             if self._accept_sim_position and self._movement_simulation.is_current_thread():
                 self._last_applied[udid] = (latitude, longitude)
+                self._last_udid = udid
 
     def _record_history(self, name, latitude, longitude):
         """Remember an applied spot; a failure never breaks the apply."""

@@ -1621,3 +1621,68 @@ def test_world_view_click_past_the_antimeridian_normalizes(app):
     assert -180 <= stored[0]["longitude"] <= 180, stored[0]
 
     assert_no_browser_errors(browser)
+
+
+# --- scenario 11: a route starts from waypoint #1 without Go ------------
+
+
+def test_start_movement_simulation_from_waypoint_one_without_go(app):
+    browser = app.browser
+    open_app(browser, app.url)
+
+    # No location has been applied to the device. Draw a 2-waypoint
+    # route and start the run straight away: no Go click first.
+    _add_waypoints_via_draw(browser, [(0.45, 0.25), (0.65, 0.45)])
+    waypoints = browser.eval(
+        "state.runWaypoints.map(p => [p.latitude, p.longitude])"
+    )
+    assert len(waypoints) == 2, waypoints
+
+    browser.click("#movement-start-button")
+    browser.wait(
+        "document.getElementById('movement-status').textContent"
+        ".indexOf('Running') >= 0",
+        10000,
+    )
+    assert browser.eval("state.movementRunning") is True
+
+    # The run's first devicectl push is waypoint #1, not a stale or
+    # missing position.
+    deadline = time.monotonic() + 10.0
+    while not app.runner.location_calls() and time.monotonic() < deadline:
+        time.sleep(0.05)
+    calls = app.runner.location_calls()
+    assert calls, "devicectl never received a simulate-location call"
+    latitude_arg = next(a for a in calls[0] if a.startswith("--latitude="))
+    longitude_arg = next(a for a in calls[0] if a.startswith("--longitude="))
+    assert latitude_arg.split("=")[1] == "%.6f" % waypoints[0][0]
+    assert longitude_arg.split("=")[1] == "%.6f" % waypoints[0][1]
+
+    # The panel tracks the remaining route: waypoint #1 is behind the
+    # run, so only waypoint #2 remains and it is the active target.
+    browser.wait(
+        "document.querySelectorAll('.map-waypoint-item').length === 1",
+        5000,
+    )
+    panel = browser.eval(
+        "(() => ({"
+        " count: document.querySelectorAll('.map-waypoint-item').length,"
+        " active: Array.from(document.querySelectorAll('.map-waypoint-item'))"
+        "   .map(i => i.classList.contains('active-target')),"
+        " title: document.querySelector('.map-waypoint-title').textContent,"
+        " route: state.routeWaypoints.map(p => [p.latitude, p.longitude])"
+        "}))()"
+    )
+    assert panel["count"] == 1, panel
+    assert panel["active"] == [True], panel
+    assert panel["title"] == "Moving: Start \u2192 #1", panel
+    assert panel["route"] == [waypoints[1]], panel
+
+    browser.click("#movement-stop-button")
+    browser.wait(
+        "document.getElementById('movement-status').textContent"
+        ".indexOf('Stopped') >= 0",
+        10000,
+    )
+
+    assert_no_browser_errors(browser)

@@ -4,8 +4,9 @@
 
 // The player lives in the backend; the frontend starts and stops it and
 // polls the status once a second while a run is active. There is no
-// start-from picker: the run always starts from the position the app
-// last set, which only the backend knows.
+// start-from picker: the run starts from the position the app last set
+// when there is one, and otherwise from the route's first waypoint
+// (or lone destination), which only the backend knows.
 
 // Route-based run: the pinned points become the waypoints the route
 // visits in order; without any the simulation wanders freely.
@@ -305,14 +306,15 @@ function startMovementSimulation() {
     if (stepSeconds !== DEFAULT_STEP_SECONDS) args.push(String(stepSeconds));
     return call.apply(null, args).then(function (result) {
       if (!result.ok) {
-        // Includes "no location set on the device": the simulation can
-        // only start from a position the app set itself.
+        // Includes "no location set on the device": with no position set
+        // and no waypoint or destination there is nowhere to start.
         setStatus(result.error, 'error');
         return;
       }
       state.movementRunning = Boolean(result.data.running);
       state.movementPaused = false;
       byId('movement-pause-button').textContent = 'Pause';
+      syncRunWaypoints(result.data);
       syncRouteProgress(result.data);
       updateMapRouteControl();
       if (state.movementRunning && result.data.current) {
